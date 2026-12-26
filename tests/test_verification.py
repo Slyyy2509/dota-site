@@ -110,7 +110,7 @@ class TestConfirm:
         assert profile["steam_id"] == STEAM_ID
         assert profile["rank_tier"] == 53
         assert profile["rank_label"] == "Legend 3"
-        assert "dota_rating" not in profile
+        assert profile["dota_rating"] == 0
         assert profile["politeness_rating"] == 0.0
         assert profile["avatar_url"] == "https://avatars.example/miracle_full.jpg"
 

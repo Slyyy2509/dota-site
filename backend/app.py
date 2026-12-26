@@ -42,6 +42,10 @@ ERROR_TEXT_RU = {
     "AUTHOR_NOT_FOUND": "Профиль автора не найден.",
     "AUTH_REQUIRED": "Требуется вход.",
     "INVALID_RATING": "Некорректная оценка.",
+    "INVALID_DOTA_RATING": "Некорректный рейтинг Dota.",
+    "RATINGS_REQUIRED": "Укажите рейтинг вежливости или рейтинг Dota.",
+    "SELF_RATING": "Нельзя оценивать собственный профиль.",
+    "SELF_COMMENT": "Нельзя комментировать собственный профиль.",
     "RATING_ALREADY_EXISTS": (
         "Вы уже оставили оценку. Сначала снимите старую оценку, чтобы поставить новую."
     ),
@@ -182,6 +186,18 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
             query=query,
         )
 
+    @app.get("/rating")
+    def rating_page():
+        category = request.args.get("type", "kind")
+        if category not in ("kind", "toxic"):
+            category = "kind"
+        players = service.leaderboard(category)
+        return render_template(
+            "rating.html",
+            players=players,
+            category=category,
+        )
+
     @app.get("/profiles/<steam_id>")
     def profile_page(steam_id):
         try:
@@ -217,7 +233,7 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     @app.get("/login")
     def login_page():
         if g.user:
-            return redirect(url_for("cabinet"))
+            return redirect(url_for("profile_page", steam_id=g.user["steam_id"]))
         next_url = _safe_next(request.args.get("next")) or ""
         return render_template("login.html", next=next_url, link="")
 
@@ -260,8 +276,10 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
             return redirect(target)
         session["steam_id"] = profile["steam_id"]
         session.pop("pending", None)
-        flash("Вы вошли в личный кабинет.", "success")
-        return redirect(next_url or url_for("cabinet"))
+        flash("Вы вошли в свой профиль.", "success")
+        return redirect(
+            next_url or url_for("profile_page", steam_id=profile["steam_id"])
+        )
 
     @app.post("/logout")
     def logout():
@@ -275,8 +293,11 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     def cabinet():
         if not g.user:
             return redirect(url_for("login_page", next=url_for("cabinet")))
-        comments = service.list_comments(g.user["steam_id"])
-        return render_template("cabinet.html", profile=g.user, comments=comments)
+        return redirect(url_for("profile_page", steam_id=g.user["steam_id"]))
+
+    @app.get("/docs")
+    def api_docs():
+        return render_template("api_docs.html")
 
     # --- Rating and comments (HTML forms, login required) ---
 
@@ -359,6 +380,18 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     @app.delete("/api/profiles/<steam_id>/rating")
     def remove_profile_rating(steam_id):
         return jsonify(service.remove_rating(steam_id, api_author()))
+
+    @app.put("/api/profiles/<steam_id>/ratings")
+    def update_profile_ratings(steam_id):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
+        ratings = {}
+        if "politeness_rating" in payload:
+            ratings["politeness_rating"] = payload["politeness_rating"]
+        if "dota_rating" in payload:
+            ratings["dota_rating"] = payload["dota_rating"]
+        return jsonify(service.set_profile_ratings(steam_id, **ratings))
 
     @app.get("/api/profiles/<steam_id>/comments")
     def list_comments(steam_id):

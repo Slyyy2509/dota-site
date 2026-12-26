@@ -1,17 +1,5 @@
 {% extends "base.html" %}
 {% block content %}
-<section class="hero card">
-  <div>
-    <h1>Профили игроков Dota 2</h1>
-    <p class="muted">Смотреть профили можно без входа. Оценивать и комментировать - после входа через Steam.</p>
-  </div>
-  {% if current_user %}
-    <a class="btn btn-primary" href="{{ url_for('cabinet') }}">Личный кабинет</a>
-  {% else %}
-    <a class="btn btn-primary" href="{{ url_for('login_page') }}">Войти через Steam</a>
-  {% endif %}
-</section>
-
 <form method="get" action="{{ url_for('index') }}" class="search-form" role="search">
   <label class="sr-only" for="q">Поиск по нику, SteamID64 или ссылке Steam</label>
   <input id="q" name="q" type="search" value="{{ query }}" placeholder="Ник, SteamID64 или ссылка на профиль Steam" autocomplete="off">
@@ -23,23 +11,25 @@
 
 {% if profiles %}
   <section class="search-section">
-    <h2>Профили на сайте</h2>
+    <h2>История поиска</h2>
     <div class="profile-grid">
       {% for profile in profiles %}
         <a class="card profile-tile profile-tile-link" href="{{ url_for('profile_page', steam_id=profile.steam_id) }}">
           {% if profile.avatar_url %}
             <img class="avatar" src="{{ profile.avatar_url }}" alt="{{ profile.name }}">
+          {% else %}
+            <span class="avatar avatar-placeholder" aria-hidden="true">{{ profile.name[:1]|upper }}</span>
           {% endif %}
           <div class="profile-tile-body">
-            <span class="profile-link">{{ profile.name }}</span>
-            <span class="muted rank-inline">
+            <span class="profile-link" title="{{ profile.name }}">{{ profile.name }}</span>
+            <span class="profile-rank rank-inline">
               {% if profile.rank_icon_url %}
                 <img class="rank-icon rank-icon-sm" src="{{ profile.rank_icon_url }}" alt="">
               {% endif %}
-              Ранг Dota: {{ profile.rank_label }}
+              <span class="profile-rank-label">{{ profile.rank_label }}</span>
             </span>
           </div>
-          <span class="rating-value {{ 'positive' if profile.politeness_rating > 0 else 'negative' if profile.politeness_rating < 0 else '' }}">{{ profile.politeness_rating|signed }}</span>
+          <span class="rating-value {{ 'positive' if profile.politeness_rating > 0 else 'negative' if profile.politeness_rating < 0 else '' }}" title="Рейтинг вежливости">{{ profile.politeness_rating|signed }}</span>
         </a>
       {% endfor %}
     </div>
@@ -66,9 +56,11 @@
         {% endif %}
           {% if result.avatar_url %}
             <img class="avatar" src="{{ result.avatar_url }}" alt="{{ result.name }}">
+          {% else %}
+            <span class="avatar avatar-placeholder" aria-hidden="true">{{ result.name[:1]|upper }}</span>
           {% endif %}
           <div class="profile-tile-body">
-            <span class="profile-link">{{ result.name }}</span>
+            <span class="profile-link" title="{{ result.name }}">{{ result.name }}</span>
           </div>
         {% if result_href %}
           </a>

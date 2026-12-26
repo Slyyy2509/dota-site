@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Рейтинг игроков - Dota 2 Профили{% endblock %}
+{% block content %}
+<section class="page-head rating-head">
+  <div>
+    <h1>Рейтинг игроков</h1>
+    <p class="muted">Оценки вежливости от других игроков: от {{ min_rating }} до {{ max_rating }}.</p>
+  </div>
+  <nav class="rating-tabs" aria-label="Категории игроков">
+    <a class="rating-tab rating-tab-kind {{ 'active' if category == 'kind' else '' }}" href="{{ url_for('rating_page', type='kind') }}">Добрые игроки</a>
+    <a class="rating-tab rating-tab-toxic {{ 'active' if category == 'toxic' else '' }}" href="{{ url_for('rating_page', type='toxic') }}">Токсичные игроки</a>
+  </nav>
+</section>
+
+{% if players %}
+  <section aria-label="Первые три места">
+    <h2 class="sr-only">Первые три места</h2>
+    <div class="podium">
+      {% for player in players[:3] %}
+        <a class="podium-card podium-{{ loop.index }}" href="{{ url_for('profile_page', steam_id=player.steam_id) }}">
+          {% if player.avatar_url %}
+            <img class="avatar" src="{{ player.avatar_url }}" alt="{{ player.name }}">
+          {% else %}
+            <span class="avatar avatar-placeholder" aria-hidden="true">{{ player.name[:1]|upper }}</span>
+          {% endif %}
+          <span class="podium-block">
+            <span class="podium-place" aria-label="{{ loop.index }} место">{{ loop.index }}</span>
+            <span class="podium-name" title="{{ player.name }}">{{ player.name }}</span>
+            <span class="podium-rank rank-inline">
+              {% if player.rank_icon_url %}
+                <img class="rank-icon rank-icon-sm" src="{{ player.rank_icon_url }}" alt="">
+              {% endif %}
+              <span class="profile-rank-label">{{ player.rank_label }}</span>
+            </span>
+            <span class="rating-value podium-rating {{ 'positive' if player.politeness_rating > 0 else 'negative' if player.politeness_rating < 0 else '' }}">{{ player.politeness_rating|signed }}</span>
+          </span>
+        </a>
+      {% endfor %}
+    </div>
+  </section>
+
+  {% if players|length > 3 %}
+    <section class="search-section">
+      <h2>Список игроков</h2>
+      <div class="rating-list">
+        {% for player in players[3:] %}
+          <a class="rating-row" href="{{ url_for('profile_page', steam_id=player.steam_id) }}">
+            <span class="rating-place">{{ loop.index + 3 }}</span>
+            {% if player.avatar_url %}
+              <img class="avatar" src="{{ player.avatar_url }}" alt="">
+            {% else %}
+              <span class="avatar avatar-placeholder" aria-hidden="true">{{ player.name[:1]|upper }}</span>
+            {% endif %}
+            <span class="rating-row-main">
+              <span class="rating-row-name" title="{{ player.name }}">{{ player.name }}</span>
+              <span class="rating-row-rank rank-inline">
+                {% if player.rank_icon_url %}
+                  <img class="rank-icon rank-icon-sm" src="{{ player.rank_icon_url }}" alt="">
+                {% endif %}
+                <span class="profile-rank-label">{{ player.rank_label }}</span>
+              </span>
+            </span>
+            <span class="rating-value {{ 'positive' if player.politeness_rating > 0 else 'negative' if player.politeness_rating < 0 else '' }}">{{ player.politeness_rating|signed }}</span>
+          </a>
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
+{% else %}
+  <section class="card">
+    <p class="muted">
+      {% if category == 'toxic' %}
+        Токсичных игроков пока нет.
+      {% else %}
+        Добрых игроков пока нет.
+      {% endif %}
+    </p>
+  </section>
+{% endif %}
+{% endblock %}

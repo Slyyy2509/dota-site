@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS profiles (
     -- Official Dota 2 medal: medal = rank_tier // 10, stars = rank_tier % 10.
     rank_tier         INTEGER,
     leaderboard_rank  INTEGER,
+    -- External Dota rating (for example site_rating from dota-rating service).
+    dota_rating       INTEGER NOT NULL DEFAULT 0
+                              CHECK (dota_rating >= 0),
     -- Score on a -10..+10 scale (21 states), starts at 0.
     politeness_rating INTEGER NOT NULL DEFAULT 0
                               CHECK (politeness_rating BETWEEN -10 AND 10),

@@ -50,12 +50,14 @@ python cli.py
 ## Основные маршруты
 
 - `GET /` - поиск игроков и профилей Steam.
+- `GET /rating` - рейтинг игроков с разделением на добрых и токсичных.
 - `GET /login`, `POST /login`, `POST /login/confirm` - подтверждение Steam-профиля.
-- `GET /cabinet` - личный кабинет.
+- `GET /cabinet` - редирект на собственный профиль.
 - `GET /profiles/<steam_id>` - страница профиля с оценкой и комментариями.
 - `POST /profiles/<steam_id>/rating` - поставить/снять оценку.
 - `POST /profiles/<steam_id>/comments` - добавить комментарий.
 - `GET /health` - проверка доступности.
+- `GET /docs` - документация API (ссылка в футере).
 
 JSON API:
 
@@ -64,6 +66,7 @@ JSON API:
 - `GET /api/profiles?q=...` - поиск профилей.
 - `GET /api/profiles/<steam_id>` - профиль игрока.
 - `POST /api/profiles/<steam_id>/rating`, `DELETE /api/profiles/<steam_id>/rating` - оценка.
+- `PUT /api/profiles/<steam_id>/ratings` - передать рейтинг вежливости и/или рейтинг Dota (`politeness_rating` от -10 до 10, `dota_rating` - целое неотрицательное число). Пока без ключа доступа; поля можно передавать по отдельности, возвращается обновлённый профиль.
 - `GET /api/profiles/<steam_id>/comments`, `POST /api/profiles/<steam_id>/comments` - комментарии.
 
 ## Тесты

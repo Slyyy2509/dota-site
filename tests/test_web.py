@@ -160,7 +160,7 @@ def test_search_promotes_verified_steam_result(web_client, db_path, steam):
     ]
 
     html = web_client.get("/?q=Flusk").get_data(as_text=True)
-    assert "Профили на сайте" in html
+    assert "История поиска" in html
     assert f"/profiles/{STEAM_ID}" in html
     assert "Найдено в Steam" not in html
 
@@ -211,28 +211,36 @@ def test_cabinet_requires_login(web_client, db_path):
 
     login_as(web_client, STEAM_ID)
     cabinet = web_client.get("/cabinet")
-    assert cabinet.status_code == 200
-    assert "Личный кабинет" in cabinet.get_data(as_text=True)
-    assert "Miracle-" in cabinet.get_data(as_text=True)
+    assert cabinet.status_code == 302
+    assert cabinet.headers["Location"].endswith(f"/profiles/{STEAM_ID}")
+    profile = web_client.get(f"/profiles/{STEAM_ID}")
+    assert profile.status_code == 200
+    html = profile.get_data(as_text=True)
+    assert "Miracle-" in html
+    assert "Выйти" in html
 
 
-def test_login_flow_opens_cabinet(web_client, db_path):
+def test_login_flow_opens_own_profile(web_client, db_path):
     resp = complete_login(web_client)
     assert resp.status_code == 302
-    assert resp.headers["Location"].endswith("/cabinet")
+    assert resp.headers["Location"].endswith(f"/profiles/{STEAM_ID}")
 
     with web_client.session_transaction() as sess:
         assert sess["steam_id"] == STEAM_ID
 
-    cabinet = web_client.get("/cabinet")
-    assert cabinet.status_code == 200
-    assert "Miracle-" in cabinet.get_data(as_text=True)
+    profile = web_client.get(f"/profiles/{STEAM_ID}")
+    assert profile.status_code == 200
+    html = profile.get_data(as_text=True)
+    assert "Miracle-" in html
+    assert "Это ваш профиль." in html
+    assert f'action="/profiles/{STEAM_ID}/rating"' not in html
+    assert f'action="/profiles/{STEAM_ID}/comments"' not in html
 
 
 def test_login_flow_ignores_external_next(web_client):
     resp = complete_login(web_client, next_url="//evil.example/phish")
     assert resp.status_code == 302
-    assert resp.headers["Location"].endswith("/cabinet")
+    assert resp.headers["Location"].endswith(f"/profiles/{STEAM_ID}")
 
 
 def test_login_invalid_link_shows_error(web_client):
@@ -269,7 +277,7 @@ def test_login_confirm_retries_after_code_not_in_profile(web_client, steam):
         data={"code": code, "_csrf": csrf_from(retry_html)},
     )
     assert success.status_code == 302
-    assert success.headers["Location"].endswith("/cabinet")
+    assert success.headers["Location"].endswith(f"/profiles/{STEAM_ID}")
 
 
 def test_rating_form_requires_login(web_client, db_path):
@@ -372,11 +380,37 @@ def test_logged_in_user_rates_comments_and_removes_rating(web_client, db_path):
     assert "Author" in comment_html
 
 
+def test_cannot_rate_or_comment_own_profile(web_client, db_path):
+    register_profile(db_path, STEAM_ID, "Miracle-")
+    login_as(web_client, STEAM_ID)
+
+    html = web_client.get(f"/profiles/{STEAM_ID}").get_data(as_text=True)
+    assert "Нельзя оценивать собственный профиль." in html
+    assert "Нельзя комментировать собственный профиль." in html
+
+    rated = web_client.post(
+        f"/profiles/{STEAM_ID}/rating",
+        data={"action": "up", "_csrf": csrf_from(html)},
+        follow_redirects=True,
+    )
+    assert rated.status_code == 200
+    assert web_client.get(f"/api/profiles/{STEAM_ID}").get_json()["politeness_rating"] == 0
+
+    commented = web_client.post(
+        f"/profiles/{STEAM_ID}/comments",
+        data={"text": "hello", "_csrf": csrf_from(html)},
+        follow_redirects=True,
+    )
+    assert commented.status_code == 200
+    comments = web_client.get(f"/api/profiles/{STEAM_ID}/comments").get_json()["comments"]
+    assert comments == []
+
+
 def test_logout_clears_session(web_client, db_path):
     register_profile(db_path, STEAM_ID, "Miracle-")
     login_as(web_client, STEAM_ID)
-    home = web_client.get("/")
-    csrf = csrf_from(home.get_data(as_text=True))
+    profile = web_client.get(f"/profiles/{STEAM_ID}")
+    csrf = csrf_from(profile.get_data(as_text=True))
     resp = web_client.post("/logout", data={"_csrf": csrf})
     assert resp.status_code == 302
     with web_client.session_transaction() as sess:
@@ -403,7 +437,7 @@ def test_session_survives_app_restart(db_path, steam):
     second_app.config["TESTING"] = True
     second_client = second_app.test_client()
     second_client.set_cookie("session", cookie.value)
-    cabinet = second_client.get("/cabinet")
+    cabinet = second_client.get(f"/profiles/{STEAM_ID}")
     assert cabinet.status_code == 200
     assert "Miracle-" in cabinet.get_data(as_text=True)
 
@@ -418,3 +452,84 @@ def test_secret_key_persists_and_env_overrides(db_path, steam, monkeypatch):
     monkeypatch.setenv("DOTA_SECRET_KEY", "fixed-test-key")
     third = create_app(db_path=db_path, steam_client=steam)
     assert third.config["SECRET_KEY"] == "fixed-test-key"
+
+
+def set_rating(db_path, steam_id, value):
+    with db.session(db_path) as conn:
+        conn.execute(
+            "UPDATE profiles SET politeness_rating = ? WHERE steam_id = ?",
+            (value, steam_id),
+        )
+
+
+def test_rating_page_separates_kind_and_toxic(web_client, db_path):
+    toxic_id = "76561198033333333"
+    neutral_id = "76561198044444444"
+    register_profile(db_path, STEAM_ID, "Kind Top")
+    register_profile(db_path, AUTHOR_ID, "Kind Second")
+    register_profile(db_path, toxic_id, "Toxic Leader")
+    register_profile(db_path, neutral_id, "Neutral")
+    set_rating(db_path, STEAM_ID, 5)
+    set_rating(db_path, AUTHOR_ID, 2)
+    set_rating(db_path, toxic_id, -4)
+    set_rating(db_path, neutral_id, 0)
+
+    kind_html = web_client.get("/rating").get_data(as_text=True)
+    assert "Kind Top" in kind_html
+    assert "Kind Second" in kind_html
+    assert "Toxic Leader" not in kind_html
+    assert "Neutral" not in kind_html
+    assert kind_html.index("Kind Top") < kind_html.index("Kind Second")
+    assert "1 место" in kind_html
+    assert "2 место" in kind_html
+    assert "Список игроков" not in kind_html
+
+    toxic_html = web_client.get("/rating?type=toxic").get_data(as_text=True)
+    assert "Toxic Leader" in toxic_html
+    assert "Kind Top" not in toxic_html
+    assert "Neutral" not in toxic_html
+
+
+def test_rating_list_starts_from_fourth_place(web_client, db_path):
+    ids = [
+        "76561198050000001",
+        "76561198050000002",
+        "76561198050000003",
+        "76561198050000004",
+    ]
+    for index, steam_id in enumerate(ids, 1):
+        register_profile(db_path, steam_id, f"Player {index}")
+        set_rating(db_path, steam_id, 10 - index)
+
+    html = web_client.get("/rating").get_data(as_text=True)
+    assert "Список игроков" in html
+    list_html = html.split("Список игроков", 1)[1]
+    assert '<span class="rating-place">4</span>' in list_html
+    assert "Player 4" in list_html
+    assert "Player 1" not in list_html
+    assert "Player 2" not in list_html
+    assert "Player 3" not in list_html
+
+
+def test_rating_page_empty_states_and_invalid_type(web_client, db_path):
+    register_profile(db_path, STEAM_ID, "Miracle-")
+
+    kind_html = web_client.get("/rating?type=unknown").get_data(as_text=True)
+    assert "Добрых игроков пока нет." in kind_html
+
+    toxic_html = web_client.get("/rating?type=toxic").get_data(as_text=True)
+    assert "Токсичных игроков пока нет." in toxic_html
+
+
+def test_api_docs_page_and_footer_link(web_client):
+    index_html = web_client.get("/").get_data(as_text=True)
+    assert 'href="/docs"' in index_html
+    assert "Документация API" in index_html
+
+    resp = web_client.get("/docs")
+    assert resp.status_code == 200
+    html = resp.get_data(as_text=True)
+    assert "Документация API" in html
+    assert "/api/profiles/&lt;steam_id&gt;/ratings" in html
+    assert "politeness_rating" in html
+    assert "dota_rating" in html

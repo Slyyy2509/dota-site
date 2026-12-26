@@ -17,7 +17,9 @@ DEFAULT_TTL_SECONDS = 900
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 MIN_POLITENESS_RATING = -10
 MAX_POLITENESS_RATING = 10
+MIN_DOTA_RATING = 0
 MAX_COMMENT_LENGTH = 1000
+_UNSET = object()
 
 
 class VerificationError(Exception):
@@ -182,6 +184,8 @@ class VerificationService:
             raise VerificationError("INVALID_RATING", "Rating value must be 1 or -1", 400)
         with db.session(self.db_path) as conn:
             profile = self._get_profile_row(conn, steam_id)
+            if profile["steam_id"] == author:
+                raise VerificationError("SELF_RATING", "You cannot rate your own profile", 400)
             if db.get_profile_by_steam_id(conn, author) is None:
                 raise VerificationError("AUTHOR_NOT_FOUND", "Author profile not found", 404)
             try:
@@ -219,6 +223,48 @@ class VerificationService:
             updated = self._get_profile_row(conn, steam_id)
         return {"profile": db.profile_to_dict(updated), "author_rating": None}
 
+    def set_profile_ratings(
+        self, steam_id, politeness_rating=_UNSET, dota_rating=_UNSET
+    ):
+        has_politeness = politeness_rating is not _UNSET
+        has_dota = dota_rating is not _UNSET
+        if not has_politeness and not has_dota:
+            raise VerificationError(
+                "RATINGS_REQUIRED",
+                "Provide politeness_rating or dota_rating",
+                400,
+            )
+        if has_politeness and (
+            isinstance(politeness_rating, bool)
+            or not isinstance(politeness_rating, int)
+            or not MIN_POLITENESS_RATING <= politeness_rating <= MAX_POLITENESS_RATING
+        ):
+            raise VerificationError(
+                "INVALID_RATING",
+                f"Politeness rating must be an integer between "
+                f"{MIN_POLITENESS_RATING} and {MAX_POLITENESS_RATING}",
+                400,
+            )
+        if has_dota and (
+            isinstance(dota_rating, bool)
+            or not isinstance(dota_rating, int)
+            or dota_rating < MIN_DOTA_RATING
+        ):
+            raise VerificationError(
+                "INVALID_DOTA_RATING",
+                "Dota rating must be a non-negative integer",
+                400,
+            )
+        with db.session(self.db_path) as conn:
+            profile = self._get_profile_row(conn, steam_id)
+            updated = db.set_profile_ratings(
+                conn,
+                profile["id"],
+                politeness_rating if has_politeness else None,
+                dota_rating if has_dota else None,
+            )
+        return db.profile_to_dict(updated)
+
     def add_comment(self, steam_id, author_steam_id, text):
         author = self._require_author(author_steam_id)
         if not isinstance(text, str) or not text.strip():
@@ -232,6 +278,8 @@ class VerificationService:
             )
         with db.session(self.db_path) as conn:
             profile = self._get_profile_row(conn, steam_id)
+            if profile["steam_id"] == author:
+                raise VerificationError("SELF_COMMENT", "You cannot comment on your own profile", 400)
             if db.get_profile_by_steam_id(conn, author) is None:
                 raise VerificationError("AUTHOR_NOT_FOUND", "Author profile not found", 404)
             comment = db.create_profile_comment(conn, profile["id"], author, cleaned)
@@ -247,6 +295,16 @@ class VerificationService:
         with db.session(self.db_path) as conn:
             rows = db.list_profiles(conn)
         return [db.profile_to_dict(row) for row in rows]
+
+    def leaderboard(self, category="kind"):
+        profiles = self.list_profiles()
+        if category == "toxic":
+            players = [p for p in profiles if p["politeness_rating"] < 0]
+            players.sort(key=lambda p: (p["politeness_rating"], p["name"].casefold()))
+        else:
+            players = [p for p in profiles if p["politeness_rating"] > 0]
+            players.sort(key=lambda p: (-p["politeness_rating"], p["name"].casefold()))
+        return players
 
     def search_profiles(self, query):
         profiles = self.list_profiles()

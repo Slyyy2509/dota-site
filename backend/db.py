@@ -78,6 +78,16 @@ def _migrate_profiles_verified(conn):
     )
 
 
+def _migrate_profiles_dota_rating(conn):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(profiles)")}
+    if not columns or "dota_rating" in columns:
+        return
+    conn.execute(
+        "ALTER TABLE profiles ADD COLUMN dota_rating INTEGER NOT NULL DEFAULT 0 "
+        "CHECK (dota_rating >= 0)"
+    )
+
+
 def _migrate_profiles_rank(conn):
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(profiles)")}
     if not columns:
@@ -94,6 +104,7 @@ def init_db(db_path=DEFAULT_DB_PATH):
     try:
         _migrate_profiles_rating_scale(conn)
         _migrate_profiles_verified(conn)
+        _migrate_profiles_dota_rating(conn)
         _migrate_profiles_rank(conn)
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         conn.commit()
@@ -228,6 +239,25 @@ def add_profile_rating(conn, profile_id, author_steam_id, value, min_rating, max
         raise RatingLimitError()
 
 
+def set_profile_ratings(conn, profile_id, politeness_rating=None, dota_rating=None):
+    updates = []
+    params = []
+    if politeness_rating is not None:
+        updates.append("politeness_rating = ?")
+        params.append(politeness_rating)
+    if dota_rating is not None:
+        updates.append("dota_rating = ?")
+        params.append(dota_rating)
+    if updates:
+        conn.execute(
+            f"UPDATE profiles SET {', '.join(updates)} WHERE id = ?",
+            (*params, profile_id),
+        )
+    return conn.execute(
+        "SELECT * FROM profiles WHERE id = ?", (profile_id,)
+    ).fetchone()
+
+
 def remove_profile_rating(conn, profile_id, author_steam_id):
     row = conn.execute(
         """
@@ -295,6 +325,7 @@ def profile_to_dict(row):
         "leaderboard_rank": leaderboard_rank,
         "rank_label": rank_label(rank_tier, leaderboard_rank),
         "rank_icon_url": rank_icon_url(rank_tier),
+        "dota_rating": row["dota_rating"],
         "politeness_rating": row["politeness_rating"],
         "avatar_url": row["avatar_url"],
         "verified": bool(row["verified"]),

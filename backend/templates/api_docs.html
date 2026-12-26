@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Документация API - Dota 2 Профили{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Документация API</h1>
+    <p class="muted">JSON API сайта. Формат ответов и ошибок, примеры запросов.</p>
+  </div>
+</section>
+
+<section class="card docs-section">
+  <h2>Общие правила</h2>
+  <ul class="docs-list">
+    <li>Тело запросов и ответов - JSON в кодировке UTF-8.</li>
+    <li>Ошибки возвращаются в формате <code>{"error": "Описание", "code": "ERROR_CODE"}</code> вместе с HTTP-статусом.</li>
+    <li>Эндпоинты с пометкой "нужен вход" используют сессионную cookie, полученную после подтверждения Steam-профиля.</li>
+    <li>Эндпоинт обновления рейтингов работает без ключа доступа.</li>
+  </ul>
+</section>
+
+<section class="card docs-section">
+  <h2>Передача рейтингов без ключа</h2>
+  <p>
+    <span class="method method-put">PUT</span>
+    <code class="endpoint">/api/profiles/&lt;steam_id&gt;/ratings</code>
+  </p>
+  <p class="muted">Обновляет рейтинг вежливости и/или рейтинг Dota существующего профиля. Авторизация не требуется.</p>
+  <table class="docs-table">
+    <thead>
+      <tr>
+        <th>Поле</th>
+        <th>Тип</th>
+        <th>Описание</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>politeness_rating</code></td>
+        <td>integer</td>
+        <td>Рейтинг вежливости от {{ min_rating }} до {{ max_rating }}. Необязательное поле.</td>
+      </tr>
+      <tr>
+        <td><code>dota_rating</code></td>
+        <td>integer</td>
+        <td>Рейтинг Dota, целое неотрицательное число. Необязательное поле.</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>Нужно передать хотя бы одно поле. Непереданное поле сохраняет текущее значение. В ответе возвращается обновлённый профиль.</p>
+  <p class="muted">Коды ошибок: <code>RATINGS_REQUIRED</code>, <code>INVALID_RATING</code>, <code>INVALID_DOTA_RATING</code> (400), <code>PROFILE_NOT_FOUND</code> (404).</p>
+  <pre class="code-block"><code>curl -X PUT http://127.0.0.1:8000/api/profiles/76561198012345678/ratings \
+  -H "Content-Type: application/json" \
+  -d '{"politeness_rating": 7, "dota_rating": 3465}'</code></pre>
+  <pre class="code-block"><code>{
+  "id": 1,
+  "name": "Miracle-",
+  "steam_id": "76561198012345678",
+  "rank_tier": 53,
+  "leaderboard_rank": null,
+  "rank_label": "Legend 3",
+  "rank_icon_url": "https://www.opendota.com/assets/images/dota2/rank_icons/rank_icon_5.png",
+  "dota_rating": 3465,
+  "politeness_rating": 7,
+  "avatar_url": "https://avatars.example/miracle.jpg",
+  "verified": true,
+  "created_at": "2026-12-26T12:00:00Z",
+  "updated_at": "2026-12-26T12:00:00Z"
+}</code></pre>
+</section>
+
+<section class="card docs-section">
+  <h2>Подтверждение Steam-профиля</h2>
+  <p><span class="method method-post">POST</span> <code class="endpoint">/api/verify/start</code></p>
+  <p class="muted">Тело: <code>{"link": "https://steamcommunity.com/profiles/&lt;steam_id&gt;"}</code>. Возвращает <code>steam_id</code>, код подтверждения <code>code</code> и <code>expires_at</code>.</p>
+  <p><span class="method method-post">POST</span> <code class="endpoint">/api/verify/confirm</code></p>
+  <p class="muted">Тело: <code>{"code": "DOTA2-XXXXXX"}</code>. Код должен быть размещён в описании профиля Steam. Возвращает профиль и сохраняет сессионную cookie.</p>
+  <p><span class="method method-get">GET</span> <code class="endpoint">/api/me</code></p>
+  <p class="muted">Текущий пользователь по сессионной cookie. Нужен вход.</p>
+</section>
+
+<section class="card docs-section">
+  <h2>Профили</h2>
+  <p><span class="method method-get">GET</span> <code class="endpoint">/api/profiles?q=&lt;запрос&gt;</code></p>
+  <p class="muted">Поиск по локальным профилям и Steam. Возвращает <code>profiles</code> и <code>steam_results</code>.</p>
+  <p><span class="method method-get">GET</span> <code class="endpoint">/api/profiles/&lt;steam_id&gt;</code></p>
+  <p class="muted">Профиль игрока по SteamID64.</p>
+</section>
+
+<section class="card docs-section">
+  <h2>Оценки и комментарии</h2>
+  <p><span class="method method-post">POST</span> <code class="endpoint">/api/profiles/&lt;steam_id&gt;/rating</code></p>
+  <p class="muted">Тело: <code>{"value": 1}</code> или <code>{"value": -1}</code>. Нужен вход. Одна оценка на профиль от автора.</p>
+  <p><span class="method method-delete">DELETE</span> <code class="endpoint">/api/profiles/&lt;steam_id&gt;/rating</code></p>
+  <p class="muted">Снимает оценку текущего автора. Нужен вход.</p>
+  <p><span class="method method-get">GET</span> <code class="endpoint">/api/profiles/&lt;steam_id&gt;/comments</code></p>
+  <p class="muted">Список комментариев профиля.</p>
+  <p><span class="method method-post">POST</span> <code class="endpoint">/api/profiles/&lt;steam_id&gt;/comments</code></p>
+  <p class="muted">Тело: <code>{"text": "Комментарий"}</code>, до 1000 символов. Нужен вход.</p>
+</section>
+
+<section class="card docs-section">
+  <h2>Служебные</h2>
+  <p><span class="method method-get">GET</span> <code class="endpoint">/health</code></p>
+  <p class="muted">Проверка доступности: <code>{"status": "ok"}</code>.</p>
+</section>
+{% endblock %}
