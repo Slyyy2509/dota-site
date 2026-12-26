@@ -65,6 +65,24 @@ CREATE TABLE IF NOT EXISTS profile_comments (
 CREATE INDEX IF NOT EXISTS idx_profile_comments_profile_id
     ON profile_comments (profile_id, id);
 
+-- One-time authorization codes issued after the user consents to share their
+-- profile with a Discord bot; exchanged for profile data via /api/discord/token.
+CREATE TABLE IF NOT EXISTS discord_auth_codes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    code         TEXT    NOT NULL UNIQUE,
+    steam_id     TEXT    NOT NULL,
+    redirect_uri TEXT    NOT NULL,
+    state        TEXT,
+    status       TEXT    NOT NULL DEFAULT 'pending'
+                         CHECK (status IN ('pending', 'used')),
+    created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    expires_at   TEXT    NOT NULL,
+    used_at      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_discord_auth_codes_steam_id
+    ON discord_auth_codes (steam_id, status);
+
 CREATE TRIGGER IF NOT EXISTS profiles_set_updated_at
 AFTER UPDATE ON profiles
 FOR EACH ROW

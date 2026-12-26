@@ -533,3 +533,5 @@ def test_api_docs_page_and_footer_link(web_client):
     assert "/api/profiles/&lt;steam_id&gt;/ratings" in html
     assert "politeness_rating" in html
     assert "dota_rating" in html
+    assert "/api/discord/token" in html
+    assert "/discord/authorize" in html

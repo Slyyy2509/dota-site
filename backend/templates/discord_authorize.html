@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Подтверждение для Discord-бота - Dota 2 Профили{% endblock %}
+{% block content %}
+<section class="auth-card card consent-card">
+  <h1>Подтверждение для Discord-бота</h1>
+  <p>Бот запрашивает доступ к вашему профилю и рейтингам. После согласия вы вернётесь обратно в Discord.</p>
+
+  <div class="consent-profile profile-summary">
+    {% if current_user.avatar_url %}
+      <img class="avatar" src="{{ current_user.avatar_url }}" alt="{{ current_user.name }}">
+    {% endif %}
+    <div>
+      <div class="profile-name">{{ current_user.name }}</div>
+      <div class="muted">SteamID64: {{ current_user.steam_id }}</div>
+    </div>
+  </div>
+
+  <dl class="stats consent-stats">
+    <div>
+      <dt>Рейтинг вежливости</dt>
+      <dd>{{ current_user.politeness_rating|signed }}</dd>
+    </div>
+    <div>
+      <dt>Рейтинг Dota</dt>
+      <dd>{{ current_user.dota_rating }}</dd>
+    </div>
+    <div>
+      <dt>Ранг Dota</dt>
+      <dd>{{ current_user.rank_label }}</dd>
+    </div>
+  </dl>
+
+  <p class="muted">После согласия бот получит: имя, SteamID64, аватар, ранг и рейтинги.</p>
+  <p class="muted consent-target">Адрес возврата: <code>{{ redirect_uri }}</code></p>
+
+  <form method="post" action="{{ url_for('discord_authorize_submit') }}" class="form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="redirect_uri" value="{{ redirect_uri }}">
+    <input type="hidden" name="state" value="{{ state }}">
+    <div class="consent-actions">
+      <button type="submit" name="decision" value="approve" class="btn btn-primary">Согласиться</button>
+      <button type="submit" name="decision" value="deny" class="btn btn-danger">Отклонить</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

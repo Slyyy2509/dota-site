@@ -99,6 +99,22 @@
 </section>
 
 <section class="card docs-section">
+  <h2>Подтверждение для Discord-бота</h2>
+  <p class="muted">Флоу подтверждения доступа к рейтингам игрока: бот отправляет игрока на сайт, игрок соглашается (при необходимости сначала входит через Steam), после чего возвращается обратно в бота с одноразовым кодом.</p>
+  <p><span class="method method-get">GET</span> <code class="endpoint">/discord/authorize?redirect_uri=&lt;url&gt;&amp;state=&lt;state&gt;</code></p>
+  <p class="muted">Страница согласия. Если игрок не авторизован, сайт перенаправит его на вход через Steam, а после входа вернёт на эту же страницу. Параметр <code>state</code> необязателен и возвращается боту без изменений.</p>
+  <p><span class="method method-post">POST</span> <code class="endpoint">/discord/authorize</code></p>
+  <p class="muted">Отправка формы согласия (<code>decision=approve</code> или <code>decision=deny</code>, CSRF-токен, <code>redirect_uri</code>, <code>state</code>). При согласии происходит редирект на <code>redirect_uri?code=&lt;код&gt;&amp;state=&lt;state&gt;</code>, при отказе - на <code>redirect_uri?error=access_denied&amp;state=&lt;state&gt;</code>.</p>
+  <p><span class="method method-post">POST</span> <code class="endpoint">/api/discord/token</code></p>
+  <p class="muted">Обмен одноразового кода на данные игрока. Тело: <code>{"code": "&lt;код&gt;", "redirect_uri": "&lt;url&gt;"}</code>. <code>redirect_uri</code> должен совпадать с указанным при авторизации. Возвращает профиль игрока с рейтингами <code>politeness_rating</code> и <code>dota_rating</code>. Код действует 5 минут и срабатывает один раз.</p>
+  <p class="muted">Ошибки обмена: <code>CODE_REQUIRED</code>, <code>REDIRECT_URI_MISMATCH</code> (400), <code>CODE_NOT_FOUND</code> (404), <code>CODE_ALREADY_USED</code> (409), <code>CODE_EXPIRED</code> (410).</p>
+  <p class="muted">Допустимые адреса возврата можно ограничить переменной окружения <code>DOTA_DISCORD_ALLOWED_REDIRECTS</code> (список URL через запятую). Если переменная не задана, разрешены любые http/https URL.</p>
+  <pre class="code-block"><code>curl -X POST http://127.0.0.1:8000/api/discord/token \
+  -H "Content-Type: application/json" \
+  -d '{"code": "&lt;код&gt;", "redirect_uri": "https://bot.example/callback"}'</code></pre>
+</section>
+
+<section class="card docs-section">
   <h2>Служебные</h2>
   <p><span class="method method-get">GET</span> <code class="endpoint">/health</code></p>
   <p class="muted">Проверка доступности: <code>{"status": "ok"}</code>.</p>

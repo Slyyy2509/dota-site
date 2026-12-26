@@ -14,6 +14,7 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_PREFIX = "DOTA2-"
 CODE_LENGTH = 6
 DEFAULT_TTL_SECONDS = 900
+DISCORD_CODE_TTL_SECONDS = 300
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 MIN_POLITENESS_RATING = -10
 MAX_POLITENESS_RATING = 10
@@ -43,10 +44,17 @@ def _parse_time(value):
 
 
 class VerificationService:
-    def __init__(self, db_path=db.DEFAULT_DB_PATH, steam_client=None, ttl_seconds=DEFAULT_TTL_SECONDS):
+    def __init__(
+        self,
+        db_path=db.DEFAULT_DB_PATH,
+        steam_client=None,
+        ttl_seconds=DEFAULT_TTL_SECONDS,
+        discord_code_ttl_seconds=DISCORD_CODE_TTL_SECONDS,
+    ):
         self.db_path = db_path
         self.steam = steam_client or SteamClient()
         self.ttl_seconds = ttl_seconds
+        self.discord_code_ttl_seconds = discord_code_ttl_seconds
 
     def start(self, link):
         try:
@@ -264,6 +272,60 @@ class VerificationService:
                 dota_rating if has_dota else None,
             )
         return db.profile_to_dict(updated)
+
+    def create_discord_code(self, steam_id, redirect_uri, state=None):
+        with db.session(self.db_path) as conn:
+            profile = self._get_profile_row(conn, steam_id)
+            code = secrets.token_urlsafe(32)
+            expires_at = _format_time(
+                _utc_now() + timedelta(seconds=self.discord_code_ttl_seconds)
+            )
+            db.create_discord_auth_code(
+                conn,
+                code,
+                profile["steam_id"],
+                redirect_uri,
+                state,
+                expires_at,
+            )
+        return code
+
+    def exchange_discord_code(self, code, redirect_uri):
+        if not isinstance(code, str) or not code.strip():
+            raise VerificationError("CODE_REQUIRED", "Authorization code is required", 400)
+        normalized = code.strip()
+        with db.session(self.db_path) as conn:
+            row = db.get_discord_auth_code(conn, normalized)
+            if row is None:
+                raise VerificationError(
+                    "CODE_NOT_FOUND", "Unknown authorization code", 404
+                )
+            if row["status"] != "pending":
+                raise VerificationError(
+                    "CODE_ALREADY_USED",
+                    "This authorization code has already been used",
+                    409,
+                )
+            if _utc_now() > _parse_time(row["expires_at"]):
+                raise VerificationError(
+                    "CODE_EXPIRED", "Authorization code has expired", 410
+                )
+            if not isinstance(redirect_uri, str) or redirect_uri != row["redirect_uri"]:
+                raise VerificationError(
+                    "REDIRECT_URI_MISMATCH",
+                    "redirect_uri does not match the authorization request",
+                    400,
+                )
+            if not db.mark_discord_code_used(conn, row["id"]):
+                raise VerificationError(
+                    "CODE_ALREADY_USED",
+                    "This authorization code has already been used",
+                    409,
+                )
+            profile = db.get_profile_by_steam_id(conn, row["steam_id"])
+            if profile is None:
+                raise VerificationError("PROFILE_NOT_FOUND", "Profile not found", 404)
+        return db.profile_to_dict(profile)
 
     def add_comment(self, steam_id, author_steam_id, text):
         author = self._require_author(author_steam_id)

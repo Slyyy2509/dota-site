@@ -2,7 +2,7 @@ import os
 import secrets
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import (
     Flask,
@@ -38,6 +38,11 @@ ERROR_TEXT_RU = {
     "CODE_ALREADY_USED": "Код уже использован, запросите новый.",
     "CODE_EXPIRED": "Код истёк, запросите новый.",
     "CODE_NOT_IN_PROFILE": "Код не найден в описании профиля Steam.",
+    "REDIRECT_URI_REQUIRED": "Не указан адрес возврата.",
+    "INVALID_REDIRECT_URI": "Некорректный адрес возврата.",
+    "REDIRECT_URI_NOT_ALLOWED": "Адрес возврата не разрешён.",
+    "REDIRECT_URI_MISMATCH": "Адрес возврата не совпадает с исходным.",
+    "INVALID_STATE": "Некорректный параметр state.",
     "AUTHOR_REQUIRED": "Автор не определён.",
     "AUTHOR_NOT_FOUND": "Профиль автора не найден.",
     "AUTH_REQUIRED": "Требуется вход.",
@@ -78,6 +83,63 @@ def _safe_next(target):
 
 def _signed(value):
     return f"{int(value):+d}"
+
+
+MAX_REDIRECT_URI_LENGTH = 2000
+MAX_STATE_LENGTH = 512
+
+
+def _allowed_discord_redirects():
+    raw = os.environ.get("DOTA_DISCORD_ALLOWED_REDIRECTS", "")
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def _validate_redirect_uri(uri):
+    if not isinstance(uri, str) or not uri.strip():
+        raise VerificationError(
+            "REDIRECT_URI_REQUIRED", "redirect_uri is required", 400
+        )
+    if len(uri) > MAX_REDIRECT_URI_LENGTH:
+        raise VerificationError(
+            "INVALID_REDIRECT_URI", "redirect_uri is too long", 400
+        )
+    parts = urlsplit(uri)
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.netloc
+        or parts.username
+        or parts.password
+    ):
+        raise VerificationError(
+            "INVALID_REDIRECT_URI",
+            "redirect_uri must be a valid http(s) URL",
+            400,
+        )
+    allowed = _allowed_discord_redirects()
+    if allowed and uri not in allowed:
+        raise VerificationError(
+            "REDIRECT_URI_NOT_ALLOWED", "redirect_uri is not allowed", 400
+        )
+    return uri
+
+
+def _clean_state(state):
+    if state is None:
+        return ""
+    if not isinstance(state, str) or len(state) > MAX_STATE_LENGTH:
+        raise VerificationError("INVALID_STATE", "Invalid state parameter", 400)
+    return state
+
+
+def _with_query(url, params):
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    for key, value in params.items():
+        if value is not None:
+            query[key] = value
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
 
 
 def _load_secret_key(db_path):
@@ -299,6 +361,58 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     def api_docs():
         return render_template("api_docs.html")
 
+    # --- Discord bot verification flow ---
+
+    @app.get("/discord/authorize")
+    def discord_authorize():
+        try:
+            redirect_uri = _validate_redirect_uri(request.args.get("redirect_uri"))
+            state = _clean_state(request.args.get("state"))
+        except VerificationError as exc:
+            abort(exc.http_status, description=ERROR_TEXT_RU.get(exc.code, exc.message))
+        if not g.user:
+            params = {"redirect_uri": redirect_uri}
+            if state:
+                params["state"] = state
+            next_url = url_for("discord_authorize", **params)
+            return redirect(url_for("login_page", next=next_url))
+        return render_template(
+            "discord_authorize.html",
+            redirect_uri=redirect_uri,
+            state=state,
+        )
+
+    @app.post("/discord/authorize")
+    def discord_authorize_submit():
+        check_csrf()
+        try:
+            redirect_uri = _validate_redirect_uri(request.form.get("redirect_uri"))
+            state = _clean_state(request.form.get("state"))
+        except VerificationError as exc:
+            abort(exc.http_status, description=ERROR_TEXT_RU.get(exc.code, exc.message))
+        if not g.user:
+            params = {"redirect_uri": redirect_uri}
+            if state:
+                params["state"] = state
+            next_url = url_for("discord_authorize", **params)
+            return redirect(url_for("login_page", next=next_url))
+        decision = request.form.get("decision")
+        if decision == "approve":
+            code = service.create_discord_code(
+                g.user["steam_id"], redirect_uri, state or None
+            )
+            return redirect(
+                _with_query(redirect_uri, {"code": code, "state": state or None})
+            )
+        if decision == "deny":
+            return redirect(
+                _with_query(
+                    redirect_uri,
+                    {"error": "access_denied", "state": state or None},
+                )
+            )
+        abort(400)
+
     # --- Rating and comments (HTML forms, login required) ---
 
     @app.post("/profiles/<steam_id>/rating")
@@ -392,6 +506,16 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
         if "dota_rating" in payload:
             ratings["dota_rating"] = payload["dota_rating"]
         return jsonify(service.set_profile_ratings(steam_id, **ratings))
+
+    @app.post("/api/discord/token")
+    def discord_token():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
+        profile = service.exchange_discord_code(
+            payload.get("code"), payload.get("redirect_uri")
+        )
+        return jsonify(profile)
 
     @app.get("/api/profiles/<steam_id>/comments")
     def list_comments(steam_id):

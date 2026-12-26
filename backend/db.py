@@ -128,6 +128,34 @@ def session(db_path=DEFAULT_DB_PATH):
         conn.close()
 
 
+def create_discord_auth_code(conn, code, steam_id, redirect_uri, state, expires_at):
+    conn.execute(
+        """
+        INSERT INTO discord_auth_codes (code, steam_id, redirect_uri, state, expires_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (code, steam_id, redirect_uri, state, expires_at),
+    )
+
+
+def get_discord_auth_code(conn, code):
+    return conn.execute(
+        "SELECT * FROM discord_auth_codes WHERE code = ?", (code,)
+    ).fetchone()
+
+
+def mark_discord_code_used(conn, code_id):
+    cur = conn.execute(
+        """
+        UPDATE discord_auth_codes
+        SET status = 'used', used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+        WHERE id = ? AND status = 'pending'
+        """,
+        (code_id,),
+    )
+    return cur.rowcount > 0
+
+
 def replace_pending_verification(conn, steam_id, code, expires_at):
     conn.execute(
         "DELETE FROM steam_verifications WHERE steam_id = ? AND status = 'pending'",

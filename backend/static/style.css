@@ -367,6 +367,37 @@ main.container {
   line-height: 1.5;
 }
 
+.consent-card {
+  max-width: 640px;
+}
+
+.consent-profile {
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+}
+
+.consent-stats {
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+}
+
+.consent-target code {
+  font-family: Consolas, "Courier New", monospace;
+  word-break: break-all;
+}
+
+.consent-actions {
+  display: flex;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
 .card {
   background: var(--color-surface);
   border: 1px solid var(--color-border);

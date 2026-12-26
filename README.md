@@ -47,6 +47,7 @@ python cli.py
 | `DOTA_SESSION_DAYS` | `30` | Время жизни сессии в днях |
 | `DOTA_API_URL` | `http://127.0.0.1:8000` | Адрес API для `cli.py` |
 | `DOTA_DB_PATH` | `db/dota_site.db` | Путь к файлу базы данных SQLite |
+| `DOTA_DISCORD_ALLOWED_REDIRECTS` | не задана | Список разрешённых `redirect_uri` для Discord-флоу через запятую (если не задан - любые http/https URL) |
 
 ## Основные маршруты
 
@@ -59,6 +60,7 @@ python cli.py
 - `POST /profiles/<steam_id>/comments` - добавить комментарий.
 - `GET /health` - проверка доступности.
 - `GET /docs` - документация API (ссылка в футере).
+- `GET /discord/authorize`, `POST /discord/authorize` - согласие на передачу профиля Discord-боту.
 
 JSON API:
 
@@ -69,6 +71,7 @@ JSON API:
 - `POST /api/profiles/<steam_id>/rating`, `DELETE /api/profiles/<steam_id>/rating` - оценка.
 - `PUT /api/profiles/<steam_id>/ratings` - передать рейтинг вежливости и/или рейтинг Dota (`politeness_rating` от -10 до 10, `dota_rating` - целое неотрицательное число). Пока без ключа доступа; поля можно передавать по отдельности, возвращается обновлённый профиль.
 - `GET /api/profiles/<steam_id>/comments`, `POST /api/profiles/<steam_id>/comments` - комментарии.
+- `POST /api/discord/token` - обмен одноразового кода (выданного после согласия на `/discord/authorize`) на профиль игрока с рейтингами `politeness_rating` и `dota_rating`; тело `{"code": "...", "redirect_uri": "..."}`, код действует 5 минут.
 
 ## Тесты
 
