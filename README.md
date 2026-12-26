@@ -46,6 +46,7 @@ python cli.py
 | `DOTA_SECRET_KEY` | генерируется в `db/.secret_key` | Ключ подписи сессий |
 | `DOTA_SESSION_DAYS` | `30` | Время жизни сессии в днях |
 | `DOTA_API_URL` | `http://127.0.0.1:8000` | Адрес API для `cli.py` |
+| `DOTA_DB_PATH` | `db/dota_site.db` | Путь к файлу базы данных SQLite |
 
 ## Основные маршруты
 
