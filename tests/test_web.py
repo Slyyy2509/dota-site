@@ -109,6 +109,37 @@ def test_profile_shows_uncalibrated_without_icon(web_client, db_path):
     assert "rank_icon_" not in html
 
 
+def test_profile_shows_top_heroes_with_winrate(web_client, steam, db_path):
+    register_profile(db_path, STEAM_ID, "Miracle-")
+    steam.set_heroes(
+        STEAM_ID,
+        [
+            {
+                "hero_id": 1,
+                "name": "Anti-Mage",
+                "icon_url": "https://cdn.example/antimage.png",
+                "games": 10,
+                "winrate": 70,
+            },
+            {
+                "hero_id": 2,
+                "name": "Axe",
+                "icon_url": "https://cdn.example/axe.png",
+                "games": 8,
+                "winrate": 50,
+            },
+        ],
+    )
+
+    html = web_client.get(f"/profiles/{STEAM_ID}").get_data(as_text=True)
+    assert "Избранные герои" in html
+    assert "https://cdn.example/antimage.png" in html
+    assert "Anti-Mage" in html
+    assert "70%" in html
+    assert "50%" in html
+    assert "Вежливость" in html
+
+
 def test_search_players_without_login(web_client, db_path):
     register_profile(db_path, STEAM_ID, "Miracle-")
     register_profile(db_path, AUTHOR_ID, "Дружелюбный игрок")
@@ -232,7 +263,7 @@ def test_login_flow_opens_own_profile(web_client, db_path):
     assert profile.status_code == 200
     html = profile.get_data(as_text=True)
     assert "Miracle-" in html
-    assert "Это ваш профиль." in html
+    assert 'class="profile-actions"' not in html
     assert f'action="/profiles/{STEAM_ID}/rating"' not in html
     assert f'action="/profiles/{STEAM_ID}/comments"' not in html
 
@@ -385,7 +416,8 @@ def test_cannot_rate_or_comment_own_profile(web_client, db_path):
     login_as(web_client, STEAM_ID)
 
     html = web_client.get(f"/profiles/{STEAM_ID}").get_data(as_text=True)
-    assert "Нельзя оценивать собственный профиль." in html
+    assert "Оценка профиля" not in html
+    assert "profile-layout-single" in html
     assert "Нельзя комментировать собственный профиль." in html
 
     rated = web_client.post(

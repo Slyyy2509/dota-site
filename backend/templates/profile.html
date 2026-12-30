@@ -2,32 +2,51 @@
 {% block title %}{{ profile.name }} - Dota 2 Профили{% endblock %}
 {% block content %}
 {% set is_self = current_user and current_user.steam_id == profile.steam_id %}
+
+{% set profile_card %}
 <section class="card profile-card">
   <div class="profile-summary">
     {% if profile.avatar_url %}
       <img class="avatar avatar-lg" src="{{ profile.avatar_url }}" alt="{{ profile.name }}">
+    {% else %}
+      <span class="avatar avatar-lg avatar-placeholder" aria-hidden="true">{{ profile.name[:1]|upper }}</span>
     {% endif %}
-    <div>
+    <div class="profile-identity">
       <h1>{{ profile.name }}</h1>
-      <p class="muted">SteamID64: {{ profile.steam_id }}</p>
-    </div>
-    <div class="rating-box">
-      <span class="rating-label">Рейтинг вежливости</span>
-      <span class="rating-value rating-lg {{ 'positive' if profile.politeness_rating > 0 else 'negative' if profile.politeness_rating < 0 else '' }}">{{ profile.politeness_rating|signed }}</span>
-      <span class="muted">диапазон {{ min_rating }}..{{ max_rating }}</span>
+      <p class="profile-steamid muted">
+        SteamID64: <span>{{ profile.steam_id }}</span>
+        <button type="button" class="copy-btn" data-copy="{{ profile.steam_id }}" title="Скопировать SteamID64" aria-label="Скопировать SteamID64">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+        </button>
+      </p>
     </div>
   </div>
-  <dl class="stats">
-    <div>
-      <dt>Ранг Dota</dt>
-      <dd class="rank-display">
+
+  <div class="profile-meta">
+    <div class="profile-meta-block">
+      <span class="profile-meta-label">Ранг Dota 2</span>
+      <div class="profile-rank-photo">
         {% if profile.rank_icon_url %}
-          <img class="rank-icon" src="{{ profile.rank_icon_url }}" alt="">
+          <img class="profile-rank-icon" src="{{ profile.rank_icon_url }}" alt="">
         {% endif %}
-        <span>{{ profile.rank_label }}</span>
-      </dd>
+        <span class="profile-rank-name">{{ profile.rank_label }}</span>
+      </div>
     </div>
-  </dl>
+    <div class="profile-meta-block">
+      <span class="profile-meta-label">Вежливость</span>
+      <div class="profile-politeness-row">
+        <span class="rating-value politeness-value {{ 'positive' if profile.politeness_rating > 0 else 'negative' if profile.politeness_rating < 0 else '' }}">{{ profile.politeness_rating|signed }}</span>
+        <span class="muted">диапазон {{ min_rating }}..{{ max_rating }}</span>
+      </div>
+      {% set politeness_pos = ((profile.politeness_rating - min_rating) * 100 / (max_rating - min_rating))|round(1) %}
+      {% set politeness_zero = ((0 - min_rating) * 100 / (max_rating - min_rating))|round(1) %}
+      <div class="politeness-scale" aria-hidden="true">
+        <span class="politeness-scale-fill{{ ' negative' if profile.politeness_rating < 0 else '' }}" style="left: {{ [politeness_pos, politeness_zero]|min }}%; width: {{ (politeness_pos - politeness_zero)|abs }}%"></span>
+        <span class="politeness-scale-marker{{ ' negative' if profile.politeness_rating < 0 else '' }}" style="left: {{ politeness_pos }}%"></span>
+      </div>
+    </div>
+  </div>
+
   {% if not profile.verified %}
     <p class="muted">
       Профиль создан по данным Steam и ещё не подтверждён владельцем.
@@ -35,18 +54,73 @@
     </p>
   {% endif %}
 </section>
+{% endset %}
 
-<section class="card">
-  <h2>Оценка профиля</h2>
+{% set heroes_card %}
+<section class="card heroes-card">
+  <div class="card-head">
+    <h2>Избранные герои</h2>
+    <span class="muted card-head-note">винрейт</span>
+  </div>
+  {% if heroes %}
+    <ul class="hero-grid">
+      {% for hero in heroes %}
+        <li class="hero-tile">
+          {% if hero.icon_url %}
+            <img class="hero-tile-icon" src="{{ hero.icon_url }}" alt="{{ hero.name }}">
+          {% else %}
+            <span class="hero-tile-icon hero-tile-icon-placeholder" aria-hidden="true"></span>
+          {% endif %}
+          <span class="hero-tile-name">{{ hero.name }}</span>
+          <span class="hero-tile-stat">{{ hero.winrate }}% побед</span>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted">Нет данных о героях.</p>
+  {% endif %}
+</section>
+{% endset %}
+
+{% set comments_card %}
+<section class="card comments-card" id="comments">
+  <div class="card-head">
+    <h2>Комментарии</h2>
+    <span class="count-badge">{{ comments|length }}</span>
+  </div>
   {% if is_self %}
-    <p class="muted">Нельзя оценивать собственный профиль.</p>
+    <p class="muted">Нельзя комментировать собственный профиль.</p>
   {% elif current_user %}
+    <form method="post" action="{{ url_for('profile_comment_create', steam_id=profile.steam_id) }}" class="comment-form">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <label class="sr-only" for="text">Комментарий</label>
+      <input id="text" name="text" type="text" maxlength="1000" placeholder="Написать комментарий..." required>
+      <button type="submit" class="btn btn-primary">Отправить</button>
+    </form>
+  {% else %}
+    <p><a href="{{ url_for('login_page', next=url_for('profile_page', steam_id=profile.steam_id)) }}">Войдите</a>, чтобы оставить комментарий.</p>
+  {% endif %}
+  {% if comments %}
+    {% include "_comments.html" %}
+  {% else %}
+    <p class="muted">Комментариев пока нет.</p>
+  {% endif %}
+</section>
+{% endset %}
+
+{% set rating_card %}
+<section class="card rating-card">
+  <h2 class="rating-card-title">Оценка профиля</h2>
+  {% if current_user %}
     {% if author_rating is not none %}
-      <p>Ваша оценка: <strong>{{ author_rating|signed }}</strong></p>
+      <div class="rating-card-current">
+        <span class="muted">Ваша оценка</span>
+        <span class="rating-value rating-xl {{ 'positive' if author_rating > 0 else 'negative' }}">{{ author_rating|signed }}</span>
+      </div>
       <p class="muted">Чтобы поставить другую оценку, сначала снимите текущую.</p>
-      <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}">
+      <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}" class="rating-card-form">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-        <button class="btn btn-danger" name="action" value="remove">Снять оценку</button>
+        <button class="btn btn-danger btn-block" name="action" value="remove">Снять оценку</button>
       </form>
     {% else %}
       <p class="muted">Оценка меняет рейтинг на +1 или -1. Оставить можно только одну оценку.</p>
@@ -65,34 +139,26 @@
     <p>Чтобы оставить оценку, <a href="{{ url_for('login_page', next=url_for('profile_page', steam_id=profile.steam_id)) }}">войдите</a>.</p>
   {% endif %}
 </section>
+{% endset %}
 
-<section class="card">
-  <h2>Комментарии ({{ comments|length }})</h2>
-  {% if is_self %}
-    <p class="muted">Нельзя комментировать собственный профиль.</p>
-  {% elif current_user %}
-    <form method="post" action="{{ url_for('profile_comment_create', steam_id=profile.steam_id) }}" class="form">
-      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <label for="text">Комментарий</label>
-      <textarea id="text" name="text" rows="3" maxlength="1000" required></textarea>
-      <button type="submit" class="btn btn-primary">Отправить</button>
-    </form>
-  {% else %}
-    <p><a href="{{ url_for('login_page', next=url_for('profile_page', steam_id=profile.steam_id)) }}">Войдите</a>, чтобы оставить комментарий.</p>
-  {% endif %}
-  {% if comments %}
-    {% include "_comments.html" %}
-  {% else %}
-    <p class="muted">Комментариев пока нет.</p>
-  {% endif %}
-</section>
-{% if is_self %}
-  <div class="profile-actions">
-    <span class="muted">Это ваш профиль.</span>
-    <form method="post" action="{{ url_for('logout') }}" class="inline-form">
-      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <button type="submit" class="btn btn-danger">Выйти</button>
-    </form>
+<div class="profile-layout{% if is_self %} profile-layout-single{% endif %}">
+  <div class="profile-layout-main">
+    {{ profile_card }}
+    {{ heroes_card }}
+    {{ comments_card }}
   </div>
-{% endif %}
+  {% if not is_self %}
+    <aside class="profile-layout-side">
+      {{ rating_card }}
+    </aside>
+  {% endif %}
+</div>
+
+<script>
+document.addEventListener("click", function (event) {
+  var button = event.target.closest("[data-copy]");
+  if (!button || !navigator.clipboard) return;
+  navigator.clipboard.writeText(button.dataset.copy);
+});
+</script>
 {% endblock %}

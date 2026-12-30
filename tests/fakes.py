@@ -18,6 +18,7 @@ class FakeSteamClient:
         self.vanities = {}
         self.errors = {}
         self.user_search = {}
+        self.heroes = {}
 
     def add_profile(
         self,
@@ -69,6 +70,12 @@ class FakeSteamClient:
 
     def fetch_dota_rank(self, steam_id):
         return self.ranks.get(steam_id, (None, None))
+
+    def set_heroes(self, steam_id, heroes):
+        self.heroes[steam_id] = list(heroes)
+
+    def fetch_top_heroes(self, steam_id, limit=3):
+        return list(self.heroes.get(steam_id, []))[:limit]
 
     def search_users(self, query, limit=10):
         if "search_users" in self.errors:

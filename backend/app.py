@@ -85,6 +85,24 @@ def _signed(value):
     return f"{int(value):+d}"
 
 
+RU_MONTHS = (
+    "янв", "фев", "мар", "апр", "май", "июн",
+    "июл", "авг", "сен", "окт", "ноя", "дек",
+)
+
+
+def _ru_date(value):
+    if not isinstance(value, str) or len(value) < 10:
+        return value
+    try:
+        year, month, day = int(value[0:4]), int(value[5:7]), int(value[8:10])
+    except ValueError:
+        return value
+    if not 1 <= month <= 12:
+        return value
+    return f"{day} {RU_MONTHS[month - 1]} {year}"
+
+
 MAX_REDIRECT_URI_LENGTH = 2000
 MAX_STATE_LENGTH = 512
 
@@ -176,6 +194,7 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     app.config["TEMPLATES_AUTO_RELOAD"] = True
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     app.jinja_env.filters["signed"] = _signed
+    app.jinja_env.filters["ru_date"] = _ru_date
 
     def csrf_token():
         token = session.get("_csrf")
@@ -280,6 +299,7 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
             profile=profile,
             comments=comments,
             author_rating=author_rating,
+            heroes=service.top_heroes(steam_id),
         )
 
     @app.get("/steam/<vanity>")

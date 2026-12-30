@@ -160,6 +160,12 @@ class VerificationService:
             )
         return db.profile_to_dict(saved)
 
+    def top_heroes(self, steam_id, limit=3):
+        try:
+            return self.steam.fetch_top_heroes(steam_id, limit=limit)
+        except SteamError:
+            return []
+
     def open_vanity(self, vanity):
         if not isinstance(vanity, str) or not VANITY_RE.match(vanity):
             raise VerificationError("INVALID_LINK", "Invalid Steam vanity URL", 400)

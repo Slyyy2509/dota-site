@@ -17,6 +17,11 @@ ALLOWED_HOSTS = {"steamcommunity.com", "www.steamcommunity.com"}
 PROFILE_XML_URL = "https://steamcommunity.com/profiles/{steam_id}/?xml=1"
 VANITY_XML_URL = "https://steamcommunity.com/id/{vanity}/?xml=1"
 OPENDOTA_PLAYER_URL = "https://api.opendota.com/api/players/{account_id}"
+OPENDOTA_PLAYER_HEROES_URL = "https://api.opendota.com/api/players/{account_id}/heroes"
+OPENDOTA_HERO_CONSTANTS_URL = "https://api.opendota.com/api/constants/heroes"
+HERO_IMAGE_BASE_URL = "https://cdn.cloudflare.steamstatic.com"
+HERO_CACHE_TTL_SECONDS = 6 * 3600
+HERO_CONSTANTS_TTL_SECONDS = 24 * 3600
 USER_SEARCH_PAGE_URL = "https://steamcommunity.com/search/users/?q={query}&l=english"
 USER_SEARCH_AJAX_URL = "https://steamcommunity.com/search/SearchCommunityAjax"
 SESSION_ID_RE = re.compile(r'g_sessionID\s*=\s*"([0-9a-fA-F]+)"')
@@ -122,6 +127,10 @@ class SteamClient:
         self._search_session_id = None
         self._search_session_fetched_at = 0.0
         self._search_lock = threading.Lock()
+        self._hero_cache = {}
+        self._hero_constants = None
+        self._hero_constants_at = 0.0
+        self._hero_lock = threading.Lock()
 
     def _get_xml(self, url):
         # Steam caches ?xml=1 responses for an hour (max-age=3600), so a fresh
@@ -200,6 +209,98 @@ class SteamClient:
         ):
             leaderboard_rank = None
         return rank_tier, leaderboard_rank
+
+    def _get_json(self, url):
+        try:
+            resp = self._session.get(url, timeout=self._timeout)
+        except requests.RequestException:
+            return None
+        if resp.status_code != 200:
+            return None
+        try:
+            return resp.json()
+        except ValueError:
+            return None
+
+    def _hero_constants_map(self):
+        now = time.monotonic()
+        with self._hero_lock:
+            if (
+                self._hero_constants is not None
+                and now - self._hero_constants_at < HERO_CONSTANTS_TTL_SECONDS
+            ):
+                return self._hero_constants
+        data = self._get_json(OPENDOTA_HERO_CONSTANTS_URL)
+        if not isinstance(data, dict):
+            return self._hero_constants or {}
+        with self._hero_lock:
+            self._hero_constants = data
+            self._hero_constants_at = time.monotonic()
+        return data
+
+    def fetch_top_heroes(self, steam_id, limit=3):
+        """Most played heroes with winrate from OpenDota, cached per steam_id."""
+        if not isinstance(steam_id, str) or not STEAM_ID64_RE.match(steam_id):
+            return []
+        now = time.monotonic()
+        with self._hero_lock:
+            cached = self._hero_cache.get(steam_id)
+            if cached is not None and now - cached[0] < HERO_CACHE_TTL_SECONDS:
+                return cached[1]
+        account_id = int(steam_id) - STEAM_ID64_BASE
+        rows = self._get_json(
+            OPENDOTA_PLAYER_HEROES_URL.format(account_id=account_id)
+        )
+        if not isinstance(rows, list):
+            return []
+        played = [
+            row
+            for row in rows
+            if isinstance(row, dict)
+            and isinstance(row.get("hero_id"), int)
+            and not isinstance(row.get("hero_id"), bool)
+            and isinstance(row.get("games"), int)
+            and not isinstance(row.get("games"), bool)
+            and row["games"] > 0
+        ]
+        played.sort(key=lambda row: row["games"], reverse=True)
+        constants = self._hero_constants_map()
+        heroes = []
+        for row in played[:limit]:
+            hero_id = row["hero_id"]
+            meta = constants.get(hero_id) or constants.get(str(hero_id)) or {}
+            wins = row.get("win")
+            if isinstance(wins, bool) or not isinstance(wins, int):
+                wins = 0
+            games = row["games"]
+            heroes.append(
+                {
+                    "hero_id": hero_id,
+                    "name": meta.get("localized_name") or f"Hero {hero_id}",
+                    "icon_url": self._hero_icon_url(meta, hero_id),
+                    "games": games,
+                    "winrate": round(wins * 100 / games),
+                }
+            )
+        with self._hero_lock:
+            self._hero_cache[steam_id] = (time.monotonic(), heroes)
+        return heroes
+
+    @staticmethod
+    def _hero_icon_url(meta, hero_id):
+        internal = meta.get("name")
+        if isinstance(internal, str) and internal.startswith("npc_dota_hero_"):
+            short = internal[len("npc_dota_hero_"):]
+            return (
+                f"{HERO_IMAGE_BASE_URL}/apps/dota2/images/dota_react/heroes/{short}.png"
+            )
+        img = meta.get("img")
+        if isinstance(img, str) and img:
+            if img.startswith("http"):
+                return img.rstrip("?")
+            if img.startswith("/"):
+                return HERO_IMAGE_BASE_URL + img.rstrip("?")
+        return None
 
     def _get_search_session_id(self, query, force=False):
         with self._search_lock:

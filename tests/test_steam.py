@@ -365,3 +365,80 @@ class TestSteamClient:
         session = FakeSession({OPENDOTA_URL: requests.ConnectionError("down")})
         client = SteamClient(session=session)
         assert client.fetch_dota_rank("76561197960265729") == (None, None)
+
+
+class TestFetchTopHeroes:
+    HEROES_URL = "https://api.opendota.com/api/players/52079950/heroes"
+    CONSTANTS_URL = "https://api.opendota.com/api/constants/heroes"
+
+    def _session(self, rows=None, constants=None):
+        return FakeSession(
+            {
+                self.HEROES_URL: FakeResponse(
+                    payload=rows
+                    if rows is not None
+                    else [
+                        {"hero_id": 2, "games": 10, "win": 7},
+                        {"hero_id": 1, "games": 20, "win": 5},
+                        {"hero_id": 3, "games": 5, "win": 0},
+                        {"hero_id": 4, "games": 0, "win": 0},
+                    ]
+                ),
+                self.CONSTANTS_URL: FakeResponse(
+                    payload=constants
+                    if constants is not None
+                    else {
+                        "1": {
+                            "name": "npc_dota_hero_antimage",
+                            "localized_name": "Anti-Mage",
+                        },
+                        "2": {"name": "npc_dota_hero_axe", "localized_name": "Axe"},
+                        "3": {"name": "npc_dota_hero_bane", "localized_name": "Bane"},
+                    }
+                ),
+            }
+        )
+
+    def test_returns_most_played_heroes_with_winrate(self):
+        session = self._session()
+        client = SteamClient(session=session)
+        heroes = client.fetch_top_heroes(STEAM_ID)
+        assert [hero["name"] for hero in heroes] == ["Anti-Mage", "Axe", "Bane"]
+        assert heroes[0]["winrate"] == 25
+        assert heroes[0]["games"] == 20
+        assert heroes[0]["icon_url"] == (
+            "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/"
+            "dota_react/heroes/antimage.png"
+        )
+        assert len(session.requested) == 2
+
+    def test_caches_result_per_steam_id(self):
+        session = self._session()
+        client = SteamClient(session=session)
+        first = client.fetch_top_heroes(STEAM_ID)
+        second = client.fetch_top_heroes(STEAM_ID)
+        assert second == first
+        assert len(session.requested) == 2
+
+    def test_heroes_http_error_returns_empty_list(self):
+        session = FakeSession({self.HEROES_URL: FakeResponse(status_code=429)})
+        client = SteamClient(session=session)
+        assert client.fetch_top_heroes(STEAM_ID) == []
+
+    def test_missing_constants_falls_back_to_hero_id(self):
+        session = self._session(
+            rows=[{"hero_id": 7, "games": 4, "win": 1}],
+            constants={},
+        )
+        session.routes[self.CONSTANTS_URL] = FakeResponse(status_code=503)
+        client = SteamClient(session=session)
+        heroes = client.fetch_top_heroes(STEAM_ID)
+        assert heroes == [
+            {
+                "hero_id": 7,
+                "name": "Hero 7",
+                "icon_url": None,
+                "games": 4,
+                "winrate": 25,
+            }
+        ]
