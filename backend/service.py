@@ -19,8 +19,25 @@ TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 MIN_POLITENESS_RATING = -10
 MAX_POLITENESS_RATING = 10
 MIN_DOTA_RATING = 0
+MAX_DOTA_RATING = 100000
 MAX_COMMENT_LENGTH = 1000
 _UNSET = object()
+
+# Tags a user must attach to a politeness rating. Rating +1 accepts only
+# positive tags, rating -1 accepts only negative tags.
+POSITIVE_RATING_TAGS = (
+    ("friendly", "Дружелюбный"),
+    ("supportive", "Поддерживающий"),
+    ("team_player", "Командный"),
+)
+NEGATIVE_RATING_TAGS = (
+    ("toxic", "Токсичный"),
+    ("rude", "Грубый"),
+    ("provocative", "Провокатор"),
+)
+POSITIVE_TAG_KEYS = frozenset(key for key, _ in POSITIVE_RATING_TAGS)
+NEGATIVE_TAG_KEYS = frozenset(key for key, _ in NEGATIVE_RATING_TAGS)
+RATING_TAG_LABELS = dict(POSITIVE_RATING_TAGS + NEGATIVE_RATING_TAGS)
 
 
 class VerificationError(Exception):
@@ -41,6 +58,49 @@ def _format_time(moment):
 
 def _parse_time(value):
     return datetime.strptime(value, TIME_FORMAT).replace(tzinfo=timezone.utc)
+
+
+def _tag_sign(tag):
+    if tag in POSITIVE_TAG_KEYS:
+        return "positive"
+    if tag in NEGATIVE_TAG_KEYS:
+        return "negative"
+    return "negative"
+
+
+def normalize_rating_tags(value, tags):
+    """Validate and deduplicate mandatory rating tags for the rating sign."""
+    allowed = POSITIVE_TAG_KEYS if value == 1 else NEGATIVE_TAG_KEYS
+    if tags is None:
+        tags = []
+    elif isinstance(tags, str):
+        tags = [tags]
+    if not isinstance(tags, (list, tuple)):
+        raise VerificationError(
+            "INVALID_TAGS", "Rating tags must be a list", 400
+        )
+    cleaned = []
+    for tag in tags:
+        if not isinstance(tag, str):
+            raise VerificationError(
+                "INVALID_TAGS", "Rating tags must be strings", 400
+            )
+        tag = tag.strip()
+        if not tag:
+            continue
+        if tag not in allowed:
+            raise VerificationError(
+                "INVALID_TAGS",
+                "Unknown or inappropriate rating tag",
+                400,
+            )
+        if tag not in cleaned:
+            cleaned.append(tag)
+    if not cleaned:
+        raise VerificationError(
+            "TAGS_REQUIRED", "At least one rating tag is required", 400
+        )
+    return cleaned
 
 
 class VerificationService:
@@ -192,10 +252,11 @@ class VerificationService:
             raise VerificationError("PROFILE_NOT_FOUND", "Profile not found", 404)
         return row
 
-    def rate_profile(self, steam_id, author_steam_id, value):
+    def rate_profile(self, steam_id, author_steam_id, value, tags=None):
         author = self._require_author(author_steam_id)
         if isinstance(value, bool) or not isinstance(value, int) or value not in (-1, 1):
             raise VerificationError("INVALID_RATING", "Rating value must be 1 or -1", 400)
+        cleaned_tags = normalize_rating_tags(value, tags)
         with db.session(self.db_path) as conn:
             profile = self._get_profile_row(conn, steam_id)
             if profile["steam_id"] == author:
@@ -210,6 +271,7 @@ class VerificationService:
                     value,
                     MIN_POLITENESS_RATING,
                     MAX_POLITENESS_RATING,
+                    cleaned_tags,
                 )
             except db.RatingAlreadyExistsError as exc:
                 raise VerificationError(
@@ -225,13 +287,23 @@ class VerificationService:
                     409,
                 ) from exc
             updated = self._get_profile_row(conn, steam_id)
-        return {"profile": db.profile_to_dict(updated), "author_rating": value}
+        return {
+            "profile": db.profile_to_dict(updated),
+            "author_rating": value,
+            "author_tags": cleaned_tags,
+        }
 
     def remove_rating(self, steam_id, author_steam_id):
         author = self._require_author(author_steam_id)
         with db.session(self.db_path) as conn:
             profile = self._get_profile_row(conn, steam_id)
-            removed = db.remove_profile_rating(conn, profile["id"], author)
+            removed = db.remove_profile_rating(
+                conn,
+                profile["id"],
+                author,
+                MIN_POLITENESS_RATING,
+                MAX_POLITENESS_RATING,
+            )
             if removed is None:
                 raise VerificationError("RATING_NOT_FOUND", "Rating not found", 404)
             updated = self._get_profile_row(conn, steam_id)
@@ -262,11 +334,12 @@ class VerificationService:
         if has_dota and (
             isinstance(dota_rating, bool)
             or not isinstance(dota_rating, int)
-            or dota_rating < MIN_DOTA_RATING
+            or not MIN_DOTA_RATING <= dota_rating <= MAX_DOTA_RATING
         ):
             raise VerificationError(
                 "INVALID_DOTA_RATING",
-                "Dota rating must be a non-negative integer",
+                f"Dota rating must be an integer between "
+                f"{MIN_DOTA_RATING} and {MAX_DOTA_RATING}",
                 400,
             )
         with db.session(self.db_path) as conn:
@@ -420,3 +493,32 @@ class VerificationService:
         with db.session(self.db_path) as conn:
             profile = self._get_profile_row(conn, steam_id)
             return db.get_author_rating(conn, profile["id"], author_steam_id)
+
+    def get_profile_tags(self, steam_id):
+        with db.session(self.db_path) as conn:
+            profile = self._get_profile_row(conn, steam_id)
+            rows = db.get_profile_tag_counts(conn, profile["id"])
+        return [
+            {
+                "tag": row["tag"],
+                "label": RATING_TAG_LABELS.get(row["tag"], row["tag"]),
+                "count": row["count"],
+                "sign": _tag_sign(row["tag"]),
+            }
+            for row in rows
+        ]
+
+    def get_author_tags(self, steam_id, author_steam_id):
+        with db.session(self.db_path) as conn:
+            profile = self._get_profile_row(conn, steam_id)
+            tags = db.get_author_rating_tags(
+                conn, profile["id"], author_steam_id
+            )
+        return [
+            {
+                "tag": tag,
+                "label": RATING_TAG_LABELS.get(tag, tag),
+                "sign": _tag_sign(tag),
+            }
+            for tag in tags
+        ]

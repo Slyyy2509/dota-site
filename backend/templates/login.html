@@ -4,6 +4,7 @@
 <section class="auth-card card">
   <h1>Вход в личный кабинет</h1>
   <p class="muted">Введите ссылку на профиль Steam. Мы выдадим код, который нужно временно вставить в описание профиля.</p>
+  <p class="warning-note">Не вставляйте в профиль Steam коды, которые вам прислали другие люди: они могут быть предназначены для входа в чужой профиль.</p>
   <form method="post" action="{{ url_for('login_start') }}" class="form">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="next" value="{{ next }}">

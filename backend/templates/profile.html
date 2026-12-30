@@ -40,10 +40,22 @@
       </div>
       {% set politeness_pos = ((profile.politeness_rating - min_rating) * 100 / (max_rating - min_rating))|round(1) %}
       {% set politeness_zero = ((0 - min_rating) * 100 / (max_rating - min_rating))|round(1) %}
-      <div class="politeness-scale" aria-hidden="true">
+      <div class="politeness-scale{{ ' negative' if profile.politeness_rating < 0 else '' }}" aria-hidden="true">
         <span class="politeness-scale-fill{{ ' negative' if profile.politeness_rating < 0 else '' }}" style="left: {{ [politeness_pos, politeness_zero]|min }}%; width: {{ (politeness_pos - politeness_zero)|abs }}%"></span>
         <span class="politeness-scale-marker{{ ' negative' if profile.politeness_rating < 0 else '' }}" style="left: {{ politeness_pos }}%"></span>
       </div>
+      <div class="politeness-scale-labels" aria-hidden="true">
+        <span>{{ min_rating }}</span>
+        <span>0</span>
+        <span>+{{ max_rating }}</span>
+      </div>
+      {% if profile_tags %}
+        <ul class="politeness-tags" aria-label="Теги оценки профиля">
+          {% for item in profile_tags %}
+            <li class="tag-chip tag-chip-{{ item.sign }}">{{ item.label }}<span class="tag-chip-count">×{{ item.count }}</span></li>
+          {% endfor %}
+        </ul>
+      {% endif %}
     </div>
   </div>
 
@@ -117,21 +129,42 @@
         <span class="muted">Ваша оценка</span>
         <span class="rating-value rating-xl {{ 'positive' if author_rating > 0 else 'negative' }}">{{ author_rating|signed }}</span>
       </div>
+      {% if author_tags %}
+        <ul class="politeness-tags rating-author-tags" aria-label="Ваши теги оценки">
+          {% for item in author_tags %}
+            <li class="tag-chip tag-chip-{{ item.sign }}">{{ item.label }}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
       <p class="muted">Чтобы поставить другую оценку, сначала снимите текущую.</p>
       <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}" class="rating-card-form">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <button class="btn btn-danger btn-block" name="action" value="remove">Снять оценку</button>
       </form>
     {% else %}
-      <p class="muted">Оценка меняет рейтинг на +1 или -1. Оставить можно только одну оценку.</p>
-      <div class="rating-actions">
-        <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}">
+      <p class="muted">Оценка меняет рейтинг на +1 или -1. Оставить можно только одну оценку. Выберите хотя бы один тег, подходящий оценке.</p>
+      <div class="rating-actions rating-actions-stacked">
+        <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}" class="rating-form rating-form-positive" data-rating-form>
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <button class="btn btn-positive" name="action" value="up">+1</button>
+          <span class="rating-form-title">Хорошая оценка (+1)</span>
+          <div class="tag-options">
+            {% for key, label in positive_tags %}
+              <label class="tag-option tag-option-positive"><input type="checkbox" name="tags" value="{{ key }}"> <span>{{ label }}</span></label>
+            {% endfor %}
+          </div>
+          <p class="tag-error" data-tag-error hidden>Выберите хотя бы один тег.</p>
+          <button class="btn btn-positive btn-block" name="action" value="up">+1</button>
         </form>
-        <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}">
+        <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}" class="rating-form rating-form-negative" data-rating-form>
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <button class="btn btn-negative" name="action" value="down">-1</button>
+          <span class="rating-form-title">Плохая оценка (-1)</span>
+          <div class="tag-options">
+            {% for key, label in negative_tags %}
+              <label class="tag-option tag-option-negative"><input type="checkbox" name="tags" value="{{ key }}"> <span>{{ label }}</span></label>
+            {% endfor %}
+          </div>
+          <p class="tag-error" data-tag-error hidden>Выберите хотя бы один тег.</p>
+          <button class="btn btn-negative btn-block" name="action" value="down">-1</button>
         </form>
       </div>
     {% endif %}
@@ -159,6 +192,26 @@ document.addEventListener("click", function (event) {
   var button = event.target.closest("[data-copy]");
   if (!button || !navigator.clipboard) return;
   navigator.clipboard.writeText(button.dataset.copy);
+});
+
+document.querySelectorAll("[data-rating-form]").forEach(function (form) {
+  var boxes = form.querySelectorAll('input[name="tags"]');
+  var error = form.querySelector("[data-tag-error]");
+  form.addEventListener("submit", function (event) {
+    if (form.querySelector('input[name="tags"]:checked')) {
+      if (error) error.hidden = true;
+      return;
+    }
+    event.preventDefault();
+    if (error) error.hidden = false;
+  });
+  boxes.forEach(function (box) {
+    box.addEventListener("change", function () {
+      if (error && form.querySelector('input[name="tags"]:checked')) {
+        error.hidden = true;
+      }
+    });
+  });
 });
 </script>
 {% endblock %}

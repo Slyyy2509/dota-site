@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 import backend.db as db
 from backend.steam import SteamError
 
@@ -204,7 +206,7 @@ class TestProfileRating:
         login_as(client, AUTHOR_ID)
         up = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": 1},
+            json={"value": 1, "tags": ["friendly"]},
         )
         assert up.status_code == 201
         assert up.get_json()["profile"]["politeness_rating"] == 1
@@ -213,7 +215,7 @@ class TestProfileRating:
         login_as(client, OTHER_ID)
         down = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": -1},
+            json={"value": -1, "tags": ["toxic"]},
         )
         assert down.status_code == 201
         assert down.get_json()["profile"]["politeness_rating"] == 0
@@ -225,7 +227,7 @@ class TestProfileRating:
         login_as(client, AUTHOR_ID)
         resp = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": -1},
+            json={"value": -1, "tags": ["toxic"]},
         )
         assert resp.status_code == 201
         assert resp.get_json()["profile"]["politeness_rating"] == -1
@@ -235,7 +237,7 @@ class TestProfileRating:
         login_as(client, STEAM_ID)
         resp = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": 1},
+            json={"value": 1, "tags": ["friendly"]},
         )
         assert resp.status_code == 400
         assert resp.get_json()["code"] == "SELF_RATING"
@@ -248,12 +250,12 @@ class TestProfileRating:
         login_as(client, AUTHOR_ID)
         client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": 1},
+            json={"value": 1, "tags": ["friendly"]},
         )
 
         second = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": 1},
+            json={"value": 1, "tags": ["friendly"]},
         )
         assert second.status_code == 409
         assert second.get_json()["code"] == "RATING_ALREADY_EXISTS"
@@ -266,7 +268,7 @@ class TestProfileRating:
         login_as(client, AUTHOR_ID)
         client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": 1},
+            json={"value": 1, "tags": ["friendly"]},
         )
 
         removed = client.delete(f"/api/profiles/{STEAM_ID}/rating")
@@ -276,7 +278,7 @@ class TestProfileRating:
 
         changed = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": -1},
+            json={"value": -1, "tags": ["toxic"]},
         )
         assert changed.status_code == 201
         assert changed.get_json()["profile"]["politeness_rating"] == -1
@@ -326,7 +328,7 @@ class TestProfileRating:
 
         too_low = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": -1},
+            json={"value": -1, "tags": ["toxic"]},
         )
         assert too_low.status_code == 409
         assert too_low.get_json()["code"] == "RATING_LIMIT_REACHED"
@@ -339,7 +341,7 @@ class TestProfileRating:
             )
         too_high = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": 1},
+            json={"value": 1, "tags": ["friendly"]},
         )
         assert too_high.status_code == 409
         assert too_high.get_json()["code"] == "RATING_LIMIT_REACHED"
@@ -362,7 +364,7 @@ class TestProfileRating:
         login_as(client, AUTHOR_ID)
         resp = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": 1},
+            json={"value": 1, "tags": ["friendly"]},
         )
         assert resp.status_code == 401
         assert resp.get_json()["code"] == "AUTH_REQUIRED"
@@ -372,7 +374,7 @@ class TestProfileRating:
         login_as(client, AUTHOR_ID)
         resp = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
-            json={"value": 1},
+            json={"value": 1, "tags": ["friendly"]},
         )
         assert resp.status_code == 404
         assert resp.get_json()["code"] == "PROFILE_NOT_FOUND"
@@ -469,12 +471,22 @@ class TestProfileComments:
 
 
 class TestIntegrationRatings:
-    def test_update_both_ratings_without_auth(self, client, db_path):
-        register_profile(db_path, STEAM_ID)
-        resp = client.put(
+    API_KEY = "test-ratings-key"
+
+    @pytest.fixture(autouse=True)
+    def _ratings_api_key(self, monkeypatch):
+        monkeypatch.setenv("DOTA_RATINGS_API_KEY", self.API_KEY)
+
+    def put_ratings(self, client, payload):
+        return client.put(
             f"/api/profiles/{STEAM_ID}/ratings",
-            json={"politeness_rating": 7, "dota_rating": 3465},
+            json=payload,
+            headers={"X-API-Key": self.API_KEY},
         )
+
+    def test_update_both_ratings_with_key(self, client, db_path):
+        register_profile(db_path, STEAM_ID)
+        resp = self.put_ratings(client, {"politeness_rating": 7, "dota_rating": 3465})
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["politeness_rating"] == 7
@@ -486,23 +498,14 @@ class TestIntegrationRatings:
 
     def test_partial_update_keeps_other_rating(self, client, db_path):
         register_profile(db_path, STEAM_ID)
-        client.put(
-            f"/api/profiles/{STEAM_ID}/ratings",
-            json={"politeness_rating": 7, "dota_rating": 3465},
-        )
+        self.put_ratings(client, {"politeness_rating": 7, "dota_rating": 3465})
 
-        only_politeness = client.put(
-            f"/api/profiles/{STEAM_ID}/ratings",
-            json={"politeness_rating": -3},
-        )
+        only_politeness = self.put_ratings(client, {"politeness_rating": -3})
         assert only_politeness.status_code == 200
         assert only_politeness.get_json()["politeness_rating"] == -3
         assert only_politeness.get_json()["dota_rating"] == 3465
 
-        only_dota = client.put(
-            f"/api/profiles/{STEAM_ID}/ratings",
-            json={"dota_rating": 4200},
-        )
+        only_dota = self.put_ratings(client, {"dota_rating": 4200})
         assert only_dota.status_code == 200
         assert only_dota.get_json()["politeness_rating"] == -3
         assert only_dota.get_json()["dota_rating"] == 4200
@@ -511,34 +514,30 @@ class TestIntegrationRatings:
         register_profile(db_path, STEAM_ID)
 
         for value in (-11, 11, "5", 1.5, True, None):
-            resp = client.put(
-                f"/api/profiles/{STEAM_ID}/ratings",
-                json={"politeness_rating": value},
-            )
+            resp = self.put_ratings(client, {"politeness_rating": value})
             assert resp.status_code == 400
             assert resp.get_json()["code"] == "INVALID_RATING"
 
         for value in (-1, "high", 1.5, True, None):
-            resp = client.put(
-                f"/api/profiles/{STEAM_ID}/ratings",
-                json={"dota_rating": value},
-            )
+            resp = self.put_ratings(client, {"dota_rating": value})
             assert resp.status_code == 400
             assert resp.get_json()["code"] == "INVALID_DOTA_RATING"
 
-        empty = client.put(f"/api/profiles/{STEAM_ID}/ratings", json={})
+        empty = self.put_ratings(client, {})
         assert empty.status_code == 400
         assert empty.get_json()["code"] == "RATINGS_REQUIRED"
 
-        no_body = client.put(f"/api/profiles/{STEAM_ID}/ratings")
+    def test_no_body(self, client, db_path):
+        register_profile(db_path, STEAM_ID)
+        no_body = client.put(
+            f"/api/profiles/{STEAM_ID}/ratings",
+            headers={"X-API-Key": self.API_KEY},
+        )
         assert no_body.status_code == 400
         assert no_body.get_json()["code"] == "RATINGS_REQUIRED"
 
     def test_unknown_profile(self, client):
-        resp = client.put(
-            f"/api/profiles/{STEAM_ID}/ratings",
-            json={"dota_rating": 100},
-        )
+        resp = self.put_ratings(client, {"dota_rating": 100})
         assert resp.status_code == 404
         assert resp.get_json()["code"] == "PROFILE_NOT_FOUND"
 
@@ -575,7 +574,7 @@ class TestSteamProfileGeneration:
         client.get(f"/profiles/{STEAM_ID}")
         login_as(client, AUTHOR_ID)
 
-        rated = client.post(f"/api/profiles/{STEAM_ID}/rating", json={"value": 1})
+        rated = client.post(f"/api/profiles/{STEAM_ID}/rating", json={"value": 1, "tags": ["friendly"]})
         assert rated.status_code == 201
         assert rated.get_json()["profile"]["politeness_rating"] == 1
 
@@ -635,7 +634,7 @@ class TestSteamProfileGeneration:
         client.get(f"/profiles/{STEAM_ID}")
         before = client.get(f"/api/profiles/{STEAM_ID}").get_json()
         login_as(client, AUTHOR_ID)
-        client.post(f"/api/profiles/{STEAM_ID}/rating", json={"value": 1})
+        client.post(f"/api/profiles/{STEAM_ID}/rating", json={"value": 1, "tags": ["friendly"]})
         client.post(f"/api/profiles/{STEAM_ID}/comments", json={"text": "GG"})
         with client.session_transaction() as sess:
             sess.pop("steam_id", None)

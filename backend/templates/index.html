@@ -11,7 +11,7 @@
 
 {% if profiles %}
   <section class="search-section">
-    <h2>История поиска</h2>
+    <h2>Профили игроков</h2>
     <div class="profile-grid">
       {% for profile in profiles %}
         <a class="card profile-tile profile-tile-link" href="{{ url_for('profile_page', steam_id=profile.steam_id) }}">
@@ -33,6 +33,17 @@
         </a>
       {% endfor %}
     </div>
+    {% if pages > 1 %}
+      <nav class="pagination" aria-label="Страницы профилей">
+        {% if page > 1 %}
+          <a class="btn btn-link" href="{{ url_for('index', page=page - 1, q=query) if query else url_for('index', page=page - 1) }}">← Назад</a>
+        {% endif %}
+        <span class="pagination-info">Страница {{ page }} из {{ pages }}</span>
+        {% if page < pages %}
+          <a class="btn btn-link" href="{{ url_for('index', page=page + 1, q=query) if query else url_for('index', page=page + 1) }}">Вперёд →</a>
+        {% endif %}
+      </nav>
+    {% endif %}
   </section>
 {% endif %}
 

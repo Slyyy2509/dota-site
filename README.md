@@ -22,7 +22,9 @@ pip install -r requirements.txt
 python -m backend.app
 ```
 
-По умолчанию сервер слушает `http://192.168.1.45:8000` (адрес можно изменить через переменные окружения). На Windows удобнее запускать `start_site.bat`.
+Сервер запускается через waitress в рабочем режиме, без автоперезагрузки. По умолчанию он слушает `http://127.0.0.1:8000` (адрес и порт можно изменить через переменные окружения). На Windows удобнее запускать `start_site.bat`.
+
+Cookie сессии защищены флагом `Secure` по умолчанию (рабочий сервер за HTTPS). Для локальной разработки по HTTP задайте `DOTA_COOKIE_SECURE=0` — это уже сделано в `start_site.bat`.
 
 База данных `db/dota_site.db` и секретный ключ `db/.secret_key` создаются автоматически при первом запуске и не попадают в git.
 
@@ -40,14 +42,15 @@ python cli.py
 
 | Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
-| `DOTA_HOST` | `192.168.1.45` | Адрес, на котором слушает сервер |
+| `DOTA_HOST` | `127.0.0.1` | Адрес, на котором слушает сервер |
 | `DOTA_PORT` | `8000` | Порт сервера |
-| `DOTA_RELOAD` | `1` | Автоперезагрузка Flask (`0` - выключить) |
 | `DOTA_SECRET_KEY` | генерируется в `db/.secret_key` | Ключ подписи сессий |
 | `DOTA_SESSION_DAYS` | `30` | Время жизни сессии в днях |
+| `DOTA_COOKIE_SECURE` | `1` | Флаг `Secure` у cookie сессии; `0` - только для локальной разработки по HTTP |
+| `DOTA_RATINGS_API_KEY` | не задана | Секретный ключ для `PUT /api/profiles/<steam_id>/ratings` (заголовок `X-API-Key`); если не задан, запросы отклоняются с 401 |
 | `DOTA_API_URL` | `http://127.0.0.1:8000` | Адрес API для `cli.py` |
 | `DOTA_DB_PATH` | `db/dota_site.db` | Путь к файлу базы данных SQLite |
-| `DOTA_DISCORD_ALLOWED_REDIRECTS` | не задана | Список разрешённых `redirect_uri` для Discord-флоу через запятую (если не задан - любые http/https URL) |
+| `DOTA_DISCORD_ALLOWED_REDIRECTS` | не задана | Список разрешённых `redirect_uri` для Discord-флоу через запятую; если не задан или пуст - все адреса возврата отклоняются |
 
 ## Основные маршруты
 
@@ -69,7 +72,7 @@ JSON API:
 - `GET /api/profiles?q=...` - поиск профилей.
 - `GET /api/profiles/<steam_id>` - профиль игрока.
 - `POST /api/profiles/<steam_id>/rating`, `DELETE /api/profiles/<steam_id>/rating` - оценка.
-- `PUT /api/profiles/<steam_id>/ratings` - передать рейтинг вежливости и/или рейтинг Dota (`politeness_rating` от -10 до 10, `dota_rating` - целое неотрицательное число). Пока без ключа доступа; поля можно передавать по отдельности, возвращается обновлённый профиль.
+- `PUT /api/profiles/<steam_id>/ratings` - передать рейтинг вежливости и/или рейтинг Dota (`politeness_rating` от -10 до 10, `dota_rating` - целое число от 0 до 100000). Требуется заголовок `X-API-Key` с ключом из `DOTA_RATINGS_API_KEY`; без ключа или при неверном ключе - 401. Поля можно передавать по отдельности, возвращается обновлённый профиль.
 - `GET /api/profiles/<steam_id>/comments`, `POST /api/profiles/<steam_id>/comments` - комментарии.
 - `POST /api/discord/token` - обмен одноразового кода (выданного после согласия на `/discord/authorize`) на профиль игрока с рейтингами `politeness_rating` и `dota_rating`; тело `{"code": "...", "redirect_uri": "..."}`, код действует 5 минут.
 

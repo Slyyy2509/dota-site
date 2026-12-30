@@ -191,7 +191,7 @@ def test_search_promotes_verified_steam_result(web_client, db_path, steam):
     ]
 
     html = web_client.get("/?q=Flusk").get_data(as_text=True)
-    assert "История поиска" in html
+    assert "Профили игроков" in html
     assert f"/profiles/{STEAM_ID}" in html
     assert "Найдено в Steam" not in html
 
@@ -364,7 +364,7 @@ def test_logged_in_user_rates_comments_and_removes_rating(web_client, db_path):
 
     rated = web_client.post(
         f"/profiles/{STEAM_ID}/rating",
-        data={"action": "up", "_csrf": csrf},
+        data={"action": "up", "tags": ["friendly"], "_csrf": csrf},
         follow_redirects=True,
     )
     assert rated.status_code == 200
@@ -377,7 +377,7 @@ def test_logged_in_user_rates_comments_and_removes_rating(web_client, db_path):
 
     duplicate = web_client.post(
         f"/profiles/{STEAM_ID}/rating",
-        data={"action": "up", "_csrf": csrf_from(rated_html)},
+        data={"action": "up", "tags": ["friendly"], "_csrf": csrf_from(rated_html)},
         follow_redirects=True,
     )
     assert "Сначала снимите старую оценку" in duplicate.get_data(as_text=True)
@@ -394,7 +394,7 @@ def test_logged_in_user_rates_comments_and_removes_rating(web_client, db_path):
 
     down = web_client.post(
         f"/profiles/{STEAM_ID}/rating",
-        data={"action": "down", "_csrf": csrf_from(removed_html)},
+        data={"action": "down", "tags": ["toxic"], "_csrf": csrf_from(removed_html)},
         follow_redirects=True,
     )
     assert web_client.get(f"/api/profiles/{STEAM_ID}").get_json()["politeness_rating"] == -1
@@ -422,7 +422,7 @@ def test_cannot_rate_or_comment_own_profile(web_client, db_path):
 
     rated = web_client.post(
         f"/profiles/{STEAM_ID}/rating",
-        data={"action": "up", "_csrf": csrf_from(html)},
+        data={"action": "up", "tags": ["friendly"], "_csrf": csrf_from(html)},
         follow_redirects=True,
     )
     assert rated.status_code == 200
@@ -567,3 +567,71 @@ def test_api_docs_page_and_footer_link(web_client):
     assert "dota_rating" in html
     assert "/api/discord/token" in html
     assert "/discord/authorize" in html
+
+
+
+def test_index_renamed_profiles_and_paginated(web_client, db_path):
+    for index in range(1, 14):
+        register_profile(
+            db_path,
+            f"765611980700000{index:02d}",
+            f"Player {index:02d}",
+        )
+
+    first_html = web_client.get("/").get_data(as_text=True)
+    assert "Профили игроков" in first_html
+    assert "История поиска" not in first_html
+    assert "Player 01" in first_html
+    assert "Player 12" in first_html
+    assert "Player 13" not in first_html
+    assert "page=2" in first_html
+    assert "Страница 1 из 2" in first_html
+
+    second_html = web_client.get("/?page=2").get_data(as_text=True)
+    assert "Player 13" in second_html
+    assert "Player 01" not in second_html
+    assert "Страница 2 из 2" in second_html
+    assert "page=1" in second_html
+
+    out_of_range = web_client.get("/?page=99").get_data(as_text=True)
+    assert "Player 13" in out_of_range
+    assert "Страница 2 из 2" in out_of_range
+
+
+def test_profile_rating_tags_displayed_under_scale(web_client, db_path):
+    register_profile(db_path, STEAM_ID, "Miracle-")
+    register_profile(db_path, AUTHOR_ID, "Author")
+    login_as(web_client, AUTHOR_ID)
+
+    html = web_client.get(f"/profiles/{STEAM_ID}").get_data(as_text=True)
+    assert "Дружелюбный" in html
+    assert "Токсичный" in html
+    csrf = csrf_from(html)
+    rated = web_client.post(
+        f"/profiles/{STEAM_ID}/rating",
+        data={"action": "up", "tags": ["friendly", "supportive"], "_csrf": csrf},
+        follow_redirects=True,
+    )
+    rated_html = rated.get_data(as_text=True)
+    assert "Оценка обновлена" in rated_html
+    assert "tag-chip-positive" in rated_html
+    assert "Дружелюбный" in rated_html
+    assert "Поддерживающий" in rated_html
+    assert "×1" in rated_html
+
+
+def test_rating_form_requires_a_tag(web_client, db_path):
+    register_profile(db_path, STEAM_ID, "Miracle-")
+    register_profile(db_path, AUTHOR_ID, "Author")
+    login_as(web_client, AUTHOR_ID)
+    page = web_client.get(f"/profiles/{STEAM_ID}")
+    html = page.get_data(as_text=True)
+    csrf = csrf_from(html)
+    resp = web_client.post(
+        f"/profiles/{STEAM_ID}/rating",
+        data={"action": "up", "_csrf": csrf},
+        follow_redirects=True,
+    )
+    body = resp.get_data(as_text=True)
+    assert "Выберите хотя бы один тег оценки" in body
+    assert web_client.get(f"/api/profiles/{STEAM_ID}").get_json()["politeness_rating"] == 0

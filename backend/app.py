@@ -19,9 +19,13 @@ from flask import (
 from werkzeug.exceptions import HTTPException
 
 import backend.db as db
+from backend.ratelimit import RateLimiter
 from backend.service import (
     MAX_POLITENESS_RATING,
     MIN_POLITENESS_RATING,
+    NEGATIVE_RATING_TAGS,
+    POSITIVE_RATING_TAGS,
+    RATING_TAG_LABELS,
     VerificationError,
     VerificationService,
 )
@@ -59,6 +63,11 @@ ERROR_TEXT_RU = {
         f"до {MAX_POLITENESS_RATING}."
     ),
     "RATING_NOT_FOUND": "Оценка не найдена.",
+    "TAGS_REQUIRED": "Выберите хотя бы один тег оценки.",
+    "INVALID_TAGS": "Некорректные теги оценки.",
+    "RATINGS_KEY_INVALID": "Неверный или отсутствующий API-ключ.",
+    "RATE_LIMITED": "Слишком много запросов. Попробуйте позже.",
+    "CODE_MISMATCH": "Код не совпадает с кодом, выданным в этом браузере.",
     "COMMENT_REQUIRED": "Введите текст комментария.",
     "COMMENT_TOO_LONG": "Комментарий слишком длинный (максимум 1000 символов).",
 }
@@ -67,6 +76,7 @@ HTTP_ERROR_TEXT_RU = {
     400: "Некорректный запрос.",
     404: "Страница не найдена.",
     405: "Метод не поддерживается.",
+    429: "Слишком много запросов. Попробуйте позже.",
 }
 
 
@@ -105,6 +115,14 @@ def _ru_date(value):
 
 MAX_REDIRECT_URI_LENGTH = 2000
 MAX_STATE_LENGTH = 512
+RATINGS_API_KEY_ENV = "DOTA_RATINGS_API_KEY"
+PROFILES_PER_PAGE = 12
+LOGIN_RATE_LIMIT = 10
+LOGIN_RATE_WINDOW_SECONDS = 60
+SEARCH_RATE_LIMIT = 30
+SEARCH_RATE_WINDOW_SECONDS = 60
+PROFILE_OPEN_RATE_LIMIT = 20
+PROFILE_OPEN_RATE_WINDOW_SECONDS = 60
 
 
 def _allowed_discord_redirects():
@@ -133,8 +151,10 @@ def _validate_redirect_uri(uri):
             "redirect_uri must be a valid http(s) URL",
             400,
         )
+    # Default-deny: when the allowlist is missing or empty, every redirect is
+    # rejected instead of allowing arbitrary callback URLs.
     allowed = _allowed_discord_redirects()
-    if allowed and uri not in allowed:
+    if uri not in allowed:
         raise VerificationError(
             "REDIRECT_URI_NOT_ALLOWED", "redirect_uri is not allowed", 400
         )
@@ -191,6 +211,18 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     )
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    # Secure cookies are on by default (production over HTTPS). Local HTTP
+    # development can opt out with DOTA_COOKIE_SECURE=0.
+    app.config["SESSION_COOKIE_SECURE"] = (
+        os.environ.get("DOTA_COOKIE_SECURE", "1") != "0"
+    )
+    limiter = RateLimiter()
+    limiter.configure("login", LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_SECONDS)
+    limiter.configure("search", SEARCH_RATE_LIMIT, SEARCH_RATE_WINDOW_SECONDS)
+    limiter.configure(
+        "profile_open", PROFILE_OPEN_RATE_LIMIT, PROFILE_OPEN_RATE_WINDOW_SECONDS
+    )
+    app.extensions["dota_rate_limiter"] = limiter
     app.config["TEMPLATES_AUTO_RELOAD"] = True
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     app.jinja_env.filters["signed"] = _signed
@@ -218,6 +250,51 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     def flash_error(exc):
         flash(ERROR_TEXT_RU.get(exc.code, exc.message), "error")
 
+    def check_rate_limit(bucket):
+        client_key = request.remote_addr or "unknown"
+        if limiter.allow(bucket, client_key):
+            return
+        if request.path.startswith("/api/"):
+            raise VerificationError("RATE_LIMITED", "Too many requests", 429)
+        abort(429)
+
+    def require_ratings_api_key():
+        expected = os.environ.get(RATINGS_API_KEY_ENV, "").strip()
+        provided = request.headers.get("X-API-Key", "").strip()
+        if not provided:
+            authorization = request.headers.get("Authorization", "")
+            if authorization[:7].lower() == "bearer ":
+                provided = authorization[7:].strip()
+        if (
+            not expected
+            or not provided
+            or not secrets.compare_digest(
+                expected.encode("utf-8"), provided.encode("utf-8")
+            )
+        ):
+            raise VerificationError(
+                "RATINGS_KEY_INVALID", "Invalid or missing API key", 401
+            )
+
+    @app.before_request
+    def apply_rate_limits():
+        endpoint = request.endpoint
+        if endpoint in (
+            "login_start",
+            "login_confirm",
+            "verify_start",
+            "verify_confirm",
+        ):
+            if request.method == "POST":
+                check_rate_limit("login")
+        elif endpoint == "index":
+            if request.args.get("q", "").strip():
+                check_rate_limit("search")
+        elif endpoint == "search_profiles":
+            check_rate_limit("search")
+        elif endpoint == "steam_profile_open":
+            check_rate_limit("profile_open")
+
     @app.before_request
     def load_current_user():
         if session:
@@ -237,6 +314,9 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
             "csrf_token": csrf_token,
             "min_rating": MIN_POLITENESS_RATING,
             "max_rating": MAX_POLITENESS_RATING,
+            "positive_tags": POSITIVE_RATING_TAGS,
+            "negative_tags": NEGATIVE_RATING_TAGS,
+            "rating_tag_labels": RATING_TAG_LABELS,
         }
 
     @app.errorhandler(VerificationError)
@@ -260,9 +340,21 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     def index():
         query = request.args.get("q", "").strip()
         found = service.search_players(query)
+        all_profiles = found["profiles"]
+        try:
+            page = int(request.args.get("page", "1"))
+        except (TypeError, ValueError):
+            page = 1
+        total = len(all_profiles)
+        pages = max(1, (total + PROFILES_PER_PAGE - 1) // PROFILES_PER_PAGE)
+        page = min(max(page, 1), pages)
+        start = (page - 1) * PROFILES_PER_PAGE
         return render_template(
             "index.html",
-            profiles=found["profiles"],
+            profiles=all_profiles[start:start + PROFILES_PER_PAGE],
+            total_profiles=total,
+            page=page,
+            pages=pages,
             steam_results=found["steam_results"],
             query=query,
         )
@@ -287,18 +379,24 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
             except VerificationError as exc:
                 if exc.code != "PROFILE_NOT_FOUND":
                     raise
+                check_rate_limit("profile_open")
                 profile = service.ensure_profile_from_steam(steam_id)
             comments = service.list_comments(steam_id)
         except VerificationError as exc:
             abort(exc.http_status, description=ERROR_TEXT_RU.get(exc.code, exc.message))
         author_rating = None
+        author_tags = []
         if g.user:
             author_rating = service.get_author_rating(steam_id, g.user["steam_id"])
+            if author_rating is not None:
+                author_tags = service.get_author_tags(steam_id, g.user["steam_id"])
         return render_template(
             "profile.html",
             profile=profile,
             comments=comments,
             author_rating=author_rating,
+            author_tags=author_tags,
+            profile_tags=service.get_profile_tags(steam_id),
             heroes=service.top_heroes(steam_id),
         )
 
@@ -337,6 +435,19 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
         check_csrf()
         code = request.form.get("code", "")
         next_url = _safe_next(request.form.get("next")) or ""
+        pending = session.get("pending")
+        expected_code = pending.get("code") if isinstance(pending, dict) else None
+        if (
+            not expected_code
+            or not code
+            or not secrets.compare_digest(
+                str(expected_code).strip().upper(), str(code).strip().upper()
+            )
+        ):
+            # A code issued to another browser (or no pending login in this
+            # session) must never authenticate this client.
+            flash(ERROR_TEXT_RU["CODE_MISMATCH"], "error")
+            return render_template("login.html", next=next_url, link=""), 400
         try:
             profile = service.confirm(code)
         except VerificationError as exc:
@@ -443,11 +554,12 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
                 url_for("login_page", next=url_for("profile_page", steam_id=steam_id))
             )
         action = request.form.get("action")
+        tags = request.form.getlist("tags")
         try:
             if action == "up":
-                service.rate_profile(steam_id, g.user["steam_id"], 1)
+                service.rate_profile(steam_id, g.user["steam_id"], 1, tags)
             elif action == "down":
-                service.rate_profile(steam_id, g.user["steam_id"], -1)
+                service.rate_profile(steam_id, g.user["steam_id"], -1, tags)
             elif action == "remove":
                 service.remove_rating(steam_id, g.user["steam_id"])
             else:
@@ -508,7 +620,9 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             payload = {}
-        result = service.rate_profile(steam_id, api_author(), payload.get("value"))
+        result = service.rate_profile(
+            steam_id, api_author(), payload.get("value"), payload.get("tags")
+        )
         return jsonify(result), 201
 
     @app.delete("/api/profiles/<steam_id>/rating")
@@ -517,6 +631,7 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
 
     @app.put("/api/profiles/<steam_id>/ratings")
     def update_profile_ratings(steam_id):
+        require_ratings_api_key()
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             payload = {}
@@ -553,11 +668,13 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
 
 
 def main():
-    host = os.environ.get("DOTA_HOST", "192.168.1.45")
+    host = os.environ.get("DOTA_HOST", "127.0.0.1")
     port = int(os.environ.get("DOTA_PORT", "8000"))
-    use_reloader = os.environ.get("DOTA_RELOAD", "1") != "0"
     app = create_app()
-    app.run(host=host, port=port, debug=False, use_reloader=use_reloader)
+    from waitress import serve
+
+    # Production server: waitress, no auto-reload.
+    serve(app, host=host, port=port)
 
 
 if __name__ == "__main__":

@@ -247,9 +247,11 @@ def get_author_rating(conn, profile_id, author_steam_id):
     return row["value"] if row is not None else None
 
 
-def add_profile_rating(conn, profile_id, author_steam_id, value, min_rating, max_rating):
+def add_profile_rating(
+    conn, profile_id, author_steam_id, value, min_rating, max_rating, tags=()
+):
     try:
-        conn.execute(
+        cur = conn.execute(
             """
             INSERT INTO profile_ratings (profile_id, author_steam_id, value)
             VALUES (?, ?, ?)
@@ -258,6 +260,7 @@ def add_profile_rating(conn, profile_id, author_steam_id, value, min_rating, max
         )
     except sqlite3.IntegrityError as exc:
         raise RatingAlreadyExistsError() from exc
+    rating_id = cur.lastrowid
     cur = conn.execute(
         """
         UPDATE profiles
@@ -268,6 +271,11 @@ def add_profile_rating(conn, profile_id, author_steam_id, value, min_rating, max
     )
     if cur.rowcount == 0:
         raise RatingLimitError()
+    for tag in tags:
+        conn.execute(
+            "INSERT INTO profile_rating_tags (rating_id, tag) VALUES (?, ?)",
+            (rating_id, tag),
+        )
 
 
 def set_profile_ratings(conn, profile_id, politeness_rating=None, dota_rating=None):
@@ -289,7 +297,9 @@ def set_profile_ratings(conn, profile_id, politeness_rating=None, dota_rating=No
     ).fetchone()
 
 
-def remove_profile_rating(conn, profile_id, author_steam_id):
+def remove_profile_rating(
+    conn, profile_id, author_steam_id, min_rating=-10, max_rating=10
+):
     row = conn.execute(
         """
         SELECT id, value FROM profile_ratings
@@ -300,11 +310,45 @@ def remove_profile_rating(conn, profile_id, author_steam_id):
     if row is None:
         return None
     conn.execute("DELETE FROM profile_ratings WHERE id = ?", (row["id"],))
+    # Clamp the result so a legacy/out-of-range profile value never violates
+    # the politeness_rating CHECK constraint and returns HTTP 500.
     conn.execute(
-        "UPDATE profiles SET politeness_rating = politeness_rating - ? WHERE id = ?",
-        (row["value"], profile_id),
+        """
+        UPDATE profiles
+        SET politeness_rating = MIN(?, MAX(?, politeness_rating - ?))
+        WHERE id = ?
+        """,
+        (max_rating, min_rating, row["value"], profile_id),
     )
     return row["value"]
+
+
+def get_profile_tag_counts(conn, profile_id):
+    return conn.execute(
+        """
+        SELECT rt.tag AS tag, COUNT(*) AS count
+        FROM profile_rating_tags rt
+        JOIN profile_ratings r ON r.id = rt.rating_id
+        WHERE r.profile_id = ?
+        GROUP BY rt.tag
+        ORDER BY COUNT(*) DESC, rt.tag
+        """,
+        (profile_id,),
+    ).fetchall()
+
+
+def get_author_rating_tags(conn, profile_id, author_steam_id):
+    rows = conn.execute(
+        """
+        SELECT rt.tag AS tag
+        FROM profile_rating_tags rt
+        JOIN profile_ratings r ON r.id = rt.rating_id
+        WHERE r.profile_id = ? AND r.author_steam_id = ?
+        ORDER BY rt.tag
+        """,
+        (profile_id, author_steam_id),
+    ).fetchall()
+    return [row["tag"] for row in rows]
 
 
 _COMMENT_SELECT = """

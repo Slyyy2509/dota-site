@@ -14,6 +14,7 @@
     <li>Вставьте код в поле "О себе" (Summary) и сохраните.</li>
     <li>Профиль должен быть открытым.</li>
   </ol>
+  <p class="warning-note">Никому не показывайте этот код и не вставляйте в профиль Steam чужие коды: чужой код может дать другому человеку доступ к вашему профилю на сайте.</p>
   <form method="post" action="{{ url_for('login_confirm') }}" class="form">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="next" value="{{ next }}">

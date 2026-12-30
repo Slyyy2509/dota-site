@@ -53,6 +53,16 @@ CREATE TABLE IF NOT EXISTS profile_ratings (
 CREATE INDEX IF NOT EXISTS idx_profile_ratings_profile_id
     ON profile_ratings (profile_id);
 
+-- Tags chosen with a politeness rating; deleted together with the rating.
+CREATE TABLE IF NOT EXISTS profile_rating_tags (
+    rating_id INTEGER NOT NULL REFERENCES profile_ratings (id) ON DELETE CASCADE,
+    tag       TEXT    NOT NULL CHECK (length(tag) BETWEEN 1 AND 32),
+    PRIMARY KEY (rating_id, tag)
+);
+
+CREATE INDEX IF NOT EXISTS idx_profile_rating_tags_rating_id
+    ON profile_rating_tags (rating_id);
+
 CREATE TABLE IF NOT EXISTS profile_comments (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     profile_id      INTEGER NOT NULL REFERENCES profiles (id) ON DELETE CASCADE,
