@@ -8,19 +8,28 @@
 </head>
 <body>
   <header class="site-header">
-    <div class="container header-inner">
+    <div class="header-inner">
       <a class="brand" href="{{ url_for('index') }}">Dota 2 Профили</a>
       <nav class="nav">
-        <a href="{{ url_for('index') }}">Профили</a>
+        <a class="nav-link" href="{{ url_for('index') }}">Поиск</a>
+        <a class="nav-link" href="{{ url_for('rating_page') }}">Рейтинг</a>
         {% if current_user %}
-          <a href="{{ url_for('cabinet') }}">Личный кабинет</a>
-          <span class="nav-user">{{ current_user.name }}</span>
-          <form method="post" action="{{ url_for('logout') }}" class="inline-form">
-            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-            <button type="submit" class="btn btn-link">Выйти</button>
-          </form>
+          <div class="nav-user-menu">
+            <a class="nav-user" href="{{ url_for('profile_page', steam_id=current_user.steam_id) }}" title="Личный кабинет" aria-label="Личный кабинет: {{ current_user.name }}">
+              {% if current_user.avatar_url %}
+                <img class="nav-avatar" src="{{ current_user.avatar_url }}" alt="">
+              {% else %}
+                <span class="nav-avatar nav-avatar-placeholder" aria-hidden="true">{{ current_user.name[:1]|upper }}</span>
+              {% endif %}
+              <span class="nav-username">{{ current_user.name }}</span>
+            </a>
+            <form method="post" action="{{ url_for('logout') }}" class="nav-user-dropdown">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <button type="submit" class="nav-logout-btn">Выйти</button>
+            </form>
+          </div>
         {% else %}
-          <a class="btn btn-primary" href="{{ url_for('login_page', next=request.path) }}">Войти</a>
+          <a class="btn btn-primary" href="{{ url_for('login_page') }}">Войти</a>
         {% endif %}
       </nav>
     </div>
@@ -40,7 +49,10 @@
   </main>
 
   <footer class="site-footer">
-    <div class="container">Dota 2 Профили</div>
+    <div class="container footer-inner">
+      <span>Dota 2 Профили</span>
+      <a class="btn btn-link footer-link" href="{{ url_for('api_docs') }}">Документация API</a>
+    </div>
   </footer>
 </body>
 </html>

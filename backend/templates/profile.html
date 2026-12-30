@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ profile.name }} - Dota 2 Профили{% endblock %}
 {% block content %}
+{% set is_self = current_user and current_user.steam_id == profile.steam_id %}
 <section class="card profile-card">
   <div class="profile-summary">
     {% if profile.avatar_url %}
@@ -37,10 +38,10 @@
 
 <section class="card">
   <h2>Оценка профиля</h2>
-  {% if current_user %}
-    {% if current_user.steam_id == profile.steam_id %}
-      <p class="muted">Нельзя оценивать свой профиль.</p>
-    {% elif author_rating is not none %}
+  {% if is_self %}
+    <p class="muted">Нельзя оценивать собственный профиль.</p>
+  {% elif current_user %}
+    {% if author_rating is not none %}
       <p>Ваша оценка: <strong>{{ author_rating|signed }}</strong></p>
       <p class="muted">Чтобы поставить другую оценку, сначала снимите текущую.</p>
       <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}">
@@ -48,7 +49,7 @@
         <button class="btn btn-danger" name="action" value="remove">Снять оценку</button>
       </form>
     {% else %}
-      <p class="muted">Можно оставить одну оценку: +1 или -1. Шкала -10..+10, но учитываются все голоса.</p>
+      <p class="muted">Оценка меняет рейтинг на +1 или -1. Оставить можно только одну оценку.</p>
       <div class="rating-actions">
         <form method="post" action="{{ url_for('profile_rate_action', steam_id=profile.steam_id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -67,7 +68,9 @@
 
 <section class="card">
   <h2>Комментарии ({{ comments|length }})</h2>
-  {% if current_user %}
+  {% if is_self %}
+    <p class="muted">Нельзя комментировать собственный профиль.</p>
+  {% elif current_user %}
     <form method="post" action="{{ url_for('profile_comment_create', steam_id=profile.steam_id) }}" class="form">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <label for="text">Комментарий</label>
@@ -83,4 +86,13 @@
     <p class="muted">Комментариев пока нет.</p>
   {% endif %}
 </section>
+{% if is_self %}
+  <div class="profile-actions">
+    <span class="muted">Это ваш профиль.</span>
+    <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-danger">Выйти</button>
+    </form>
+  </div>
+{% endif %}
 {% endblock %}

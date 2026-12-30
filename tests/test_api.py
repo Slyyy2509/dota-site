@@ -88,7 +88,7 @@ def test_full_flow_over_http(client, fake_steam):
     assert profile["leaderboard_rank"] is None
     assert profile["rank_label"] == "Legend 3"
     assert profile["rank_icon_url"].endswith("rank_icon_5.png")
-    assert "dota_rating" not in profile
+    assert profile["dota_rating"] == 0
     assert profile["politeness_rating"] == 0.0
     assert profile["avatar_url"] == "https://avatars.example/miracle_full.jpg"
 
@@ -117,27 +117,6 @@ def test_verify_confirm_missing_code(client):
     resp = client.post("/api/verify/confirm", json={})
     assert resp.status_code == 400
     assert resp.get_json()["code"] == "CODE_REQUIRED"
-
-
-def test_verify_confirm_requires_pending_in_same_session(app, fake_steam):
-    fake_steam.add_profile(STEAM_ID)
-    owner = app.test_client()
-    attacker = app.test_client()
-
-    code = owner.post(
-        "/api/verify/start", json={"link": PROFILE_LINK}
-    ).get_json()["code"]
-    fake_steam.set_summary(STEAM_ID, f"Code: {code}")
-
-    hijack = attacker.post("/api/verify/confirm", json={"code": code})
-    assert hijack.status_code == 404
-    assert hijack.get_json()["code"] == "CODE_NOT_FOUND"
-    with attacker.session_transaction() as sess:
-        assert "steam_id" not in sess
-
-    confirmed = owner.post("/api/verify/confirm", json={"code": code})
-    assert confirmed.status_code == 200
-    assert confirmed.get_json()["steam_id"] == STEAM_ID
 
 
 def test_verify_confirm_without_json_body(client):
@@ -251,6 +230,18 @@ class TestProfileRating:
         assert resp.status_code == 201
         assert resp.get_json()["profile"]["politeness_rating"] == -1
 
+    def test_cannot_rate_own_profile(self, client, db_path):
+        register_profile(db_path, STEAM_ID)
+        login_as(client, STEAM_ID)
+        resp = client.post(
+            f"/api/profiles/{STEAM_ID}/rating",
+            json={"value": 1},
+        )
+        assert resp.status_code == 400
+        assert resp.get_json()["code"] == "SELF_RATING"
+        profile = client.get(f"/api/profiles/{STEAM_ID}").get_json()
+        assert profile["politeness_rating"] == 0
+
     def test_only_one_rating_per_author(self, client, db_path):
         register_profile(db_path, STEAM_ID)
         register_profile(db_path, AUTHOR_ID)
@@ -323,65 +314,36 @@ class TestProfileRating:
         assert resp.status_code == 404
         assert resp.get_json()["code"] == "RATING_NOT_FOUND"
 
-    def test_rating_stores_all_votes_and_computes_scale(self, client, db_path):
+    def test_rating_bounds_are_enforced(self, client, db_path):
         register_profile(db_path, STEAM_ID)
-        authors = [f"765611980000000{i:02d}" for i in range(1, 12)]
-        for author in authors:
-            register_profile(db_path, author)
-
-        for author in authors:
-            login_as(client, author)
-            resp = client.post(
-                f"/api/profiles/{STEAM_ID}/rating",
-                json={"value": 1},
-            )
-            assert resp.status_code == 201
-
-        profile = client.get(f"/api/profiles/{STEAM_ID}").get_json()
-        assert profile["politeness_rating"] == 10
+        register_profile(db_path, AUTHOR_ID)
+        login_as(client, AUTHOR_ID)
         with db.session(db_path) as conn:
-            count = conn.execute(
-                """
-                SELECT COUNT(*)
-                FROM profile_ratings r
-                JOIN profiles p ON p.id = r.profile_id
-                WHERE p.steam_id = ?
-                """,
+            conn.execute(
+                "UPDATE profiles SET politeness_rating = -10 WHERE steam_id = ?",
                 (STEAM_ID,),
-            ).fetchone()[0]
-        assert count == 11
-
-        login_as(client, authors[0])
-        assert client.delete(f"/api/profiles/{STEAM_ID}/rating").status_code == 200
-        assert client.get(f"/api/profiles/{STEAM_ID}").get_json()["politeness_rating"] == 10
-
-        login_as(client, authors[1])
-        assert client.delete(f"/api/profiles/{STEAM_ID}/rating").status_code == 200
-        assert client.get(f"/api/profiles/{STEAM_ID}").get_json()["politeness_rating"] == 9
-
-    def test_negative_rating_stores_votes_past_scale_minimum(self, client, db_path):
-        register_profile(db_path, STEAM_ID)
-        authors = [f"765611980000001{i:02d}" for i in range(1, 12)]
-        for author in authors:
-            register_profile(db_path, author)
-            login_as(client, author)
-            resp = client.post(
-                f"/api/profiles/{STEAM_ID}/rating",
-                json={"value": -1},
             )
-            assert resp.status_code == 201
+
+        too_low = client.post(
+            f"/api/profiles/{STEAM_ID}/rating",
+            json={"value": -1},
+        )
+        assert too_low.status_code == 409
+        assert too_low.get_json()["code"] == "RATING_LIMIT_REACHED"
         assert client.get(f"/api/profiles/{STEAM_ID}").get_json()["politeness_rating"] == -10
 
-    def test_self_rating_is_forbidden(self, client, db_path):
-        register_profile(db_path, STEAM_ID)
-        login_as(client, STEAM_ID)
-        resp = client.post(
+        with db.session(db_path) as conn:
+            conn.execute(
+                "UPDATE profiles SET politeness_rating = 10 WHERE steam_id = ?",
+                (STEAM_ID,),
+            )
+        too_high = client.post(
             f"/api/profiles/{STEAM_ID}/rating",
             json={"value": 1},
         )
-        assert resp.status_code == 409
-        assert resp.get_json()["code"] == "SELF_RATING_FORBIDDEN"
-        assert client.get(f"/api/profiles/{STEAM_ID}").get_json()["politeness_rating"] == 0
+        assert too_high.status_code == 409
+        assert too_high.get_json()["code"] == "RATING_LIMIT_REACHED"
+        assert client.get(f"/api/profiles/{STEAM_ID}").get_json()["politeness_rating"] == 10
 
     def test_invalid_rating_value(self, client, db_path):
         register_profile(db_path, STEAM_ID)
@@ -445,6 +407,18 @@ class TestProfileComments:
         assert [c["text"] for c in comments] == ["Second comment", "Good teammate"]
         assert comments[0]["author_name"] == "Other"
 
+    def test_cannot_comment_own_profile(self, client, db_path):
+        register_profile(db_path, STEAM_ID)
+        login_as(client, STEAM_ID)
+        resp = client.post(
+            f"/api/profiles/{STEAM_ID}/comments",
+            json={"text": "hello"},
+        )
+        assert resp.status_code == 400
+        assert resp.get_json()["code"] == "SELF_COMMENT"
+        comments = client.get(f"/api/profiles/{STEAM_ID}/comments").get_json()["comments"]
+        assert comments == []
+
     def test_comment_validation(self, client, db_path):
         register_profile(db_path, STEAM_ID)
         register_profile(db_path, AUTHOR_ID)
@@ -493,24 +467,80 @@ class TestProfileComments:
         assert added.status_code == 404
         assert added.get_json()["code"] == "PROFILE_NOT_FOUND"
 
-    def test_comment_requests_are_rate_limited(self, client, db_path):
+
+class TestIntegrationRatings:
+    def test_update_both_ratings_without_auth(self, client, db_path):
         register_profile(db_path, STEAM_ID)
-        register_profile(db_path, AUTHOR_ID)
-        login_as(client, AUTHOR_ID)
-
-        for index in range(10):
-            resp = client.post(
-                f"/api/profiles/{STEAM_ID}/comments",
-                json={"text": f"comment {index}"},
-            )
-            assert resp.status_code == 201
-
-        blocked = client.post(
-            f"/api/profiles/{STEAM_ID}/comments",
-            json={"text": "too many"},
+        resp = client.put(
+            f"/api/profiles/{STEAM_ID}/ratings",
+            json={"politeness_rating": 7, "dota_rating": 3465},
         )
-        assert blocked.status_code == 429
-        assert blocked.get_json()["code"] == "RATE_LIMITED"
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["politeness_rating"] == 7
+        assert data["dota_rating"] == 3465
+
+        fetched = client.get(f"/api/profiles/{STEAM_ID}").get_json()
+        assert fetched["politeness_rating"] == 7
+        assert fetched["dota_rating"] == 3465
+
+    def test_partial_update_keeps_other_rating(self, client, db_path):
+        register_profile(db_path, STEAM_ID)
+        client.put(
+            f"/api/profiles/{STEAM_ID}/ratings",
+            json={"politeness_rating": 7, "dota_rating": 3465},
+        )
+
+        only_politeness = client.put(
+            f"/api/profiles/{STEAM_ID}/ratings",
+            json={"politeness_rating": -3},
+        )
+        assert only_politeness.status_code == 200
+        assert only_politeness.get_json()["politeness_rating"] == -3
+        assert only_politeness.get_json()["dota_rating"] == 3465
+
+        only_dota = client.put(
+            f"/api/profiles/{STEAM_ID}/ratings",
+            json={"dota_rating": 4200},
+        )
+        assert only_dota.status_code == 200
+        assert only_dota.get_json()["politeness_rating"] == -3
+        assert only_dota.get_json()["dota_rating"] == 4200
+
+    def test_validation_errors(self, client, db_path):
+        register_profile(db_path, STEAM_ID)
+
+        for value in (-11, 11, "5", 1.5, True, None):
+            resp = client.put(
+                f"/api/profiles/{STEAM_ID}/ratings",
+                json={"politeness_rating": value},
+            )
+            assert resp.status_code == 400
+            assert resp.get_json()["code"] == "INVALID_RATING"
+
+        for value in (-1, "high", 1.5, True, None):
+            resp = client.put(
+                f"/api/profiles/{STEAM_ID}/ratings",
+                json={"dota_rating": value},
+            )
+            assert resp.status_code == 400
+            assert resp.get_json()["code"] == "INVALID_DOTA_RATING"
+
+        empty = client.put(f"/api/profiles/{STEAM_ID}/ratings", json={})
+        assert empty.status_code == 400
+        assert empty.get_json()["code"] == "RATINGS_REQUIRED"
+
+        no_body = client.put(f"/api/profiles/{STEAM_ID}/ratings")
+        assert no_body.status_code == 400
+        assert no_body.get_json()["code"] == "RATINGS_REQUIRED"
+
+    def test_unknown_profile(self, client):
+        resp = client.put(
+            f"/api/profiles/{STEAM_ID}/ratings",
+            json={"dota_rating": 100},
+        )
+        assert resp.status_code == 404
+        assert resp.get_json()["code"] == "PROFILE_NOT_FOUND"
 
 
 class TestSteamProfileGeneration:
@@ -530,7 +560,7 @@ class TestSteamProfileGeneration:
         assert profile["name"] == "Miracle-"
         assert profile["rank_tier"] == 61
         assert profile["rank_label"] == "Ancient 1"
-        assert "dota_rating" not in profile
+        assert profile["dota_rating"] == 0
         assert profile["politeness_rating"] == 0
         assert profile["avatar_url"] == "https://avatars.example/miracle.jpg"
         assert profile["verified"] is False
@@ -654,6 +684,34 @@ def test_init_db_migrates_missing_verified_column(tmp_path):
         assert row["verified"] == 1
         assert row["rank_tier"] is None
         assert row["leaderboard_rank"] is None
+
+
+def test_init_db_migrates_missing_dota_rating_column(tmp_path):
+    path = tmp_path / "pre_dota_rating.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE profiles (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            name              TEXT NOT NULL,
+            steam_id          TEXT NOT NULL UNIQUE,
+            politeness_rating INTEGER NOT NULL DEFAULT 0
+                              CHECK (politeness_rating BETWEEN -10 AND 10),
+            avatar_url        TEXT,
+            created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        );
+        INSERT INTO profiles (name, steam_id) VALUES ('Old Player', '76561198012345678');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db.init_db(path)
+
+    with db.session(path) as conn:
+        row = db.get_profile_by_steam_id(conn, STEAM_ID)
+        assert row["dota_rating"] == 0
 
 
 def test_init_db_migrates_old_politeness_scale(tmp_path):

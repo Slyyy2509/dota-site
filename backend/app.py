@@ -1,12 +1,8 @@
 import os
-import re
 import secrets
-import threading
-import time
-from collections import deque
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import (
     Flask,
@@ -42,16 +38,27 @@ ERROR_TEXT_RU = {
     "CODE_ALREADY_USED": "Код уже использован, запросите новый.",
     "CODE_EXPIRED": "Код истёк, запросите новый.",
     "CODE_NOT_IN_PROFILE": "Код не найден в описании профиля Steam.",
+    "REDIRECT_URI_REQUIRED": "Не указан адрес возврата.",
+    "INVALID_REDIRECT_URI": "Некорректный адрес возврата.",
+    "REDIRECT_URI_NOT_ALLOWED": "Адрес возврата не разрешён.",
+    "REDIRECT_URI_MISMATCH": "Адрес возврата не совпадает с исходным.",
+    "INVALID_STATE": "Некорректный параметр state.",
     "AUTHOR_REQUIRED": "Автор не определён.",
     "AUTHOR_NOT_FOUND": "Профиль автора не найден.",
     "AUTH_REQUIRED": "Требуется вход.",
     "INVALID_RATING": "Некорректная оценка.",
-    "SELF_RATING_FORBIDDEN": "Нельзя оценивать свой профиль.",
+    "INVALID_DOTA_RATING": "Некорректный рейтинг Dota.",
+    "RATINGS_REQUIRED": "Укажите рейтинг вежливости или рейтинг Dota.",
+    "SELF_RATING": "Нельзя оценивать собственный профиль.",
+    "SELF_COMMENT": "Нельзя комментировать собственный профиль.",
     "RATING_ALREADY_EXISTS": (
         "Вы уже оставили оценку. Сначала снимите старую оценку, чтобы поставить новую."
     ),
+    "RATING_LIMIT_REACHED": (
+        f"Рейтинг должен оставаться в диапазоне от {MIN_POLITENESS_RATING} "
+        f"до {MAX_POLITENESS_RATING}."
+    ),
     "RATING_NOT_FOUND": "Оценка не найдена.",
-    "RATE_LIMITED": "Слишком много запросов. Попробуйте позже.",
     "COMMENT_REQUIRED": "Введите текст комментария.",
     "COMMENT_TOO_LONG": "Комментарий слишком длинный (максимум 1000 символов).",
 }
@@ -60,74 +67,7 @@ HTTP_ERROR_TEXT_RU = {
     400: "Некорректный запрос.",
     404: "Страница не найдена.",
     405: "Метод не поддерживается.",
-    429: "Слишком много запросов. Попробуйте позже.",
 }
-
-# scope -> (max requests, window in seconds)
-RATE_LIMITS = {
-    "verify_start": (10, 60),
-    "verify_confirm": (20, 60),
-    "rating": (30, 60),
-    "comment": (10, 60),
-    "search": (30, 60),
-}
-
-RATE_SCOPE_BY_ENDPOINT = {
-    "login_page": "verify_start",
-    "login_start": "verify_start",
-    "verify_start": "verify_start",
-    "login_confirm": "verify_confirm",
-    "verify_confirm": "verify_confirm",
-    "profile_rate_action": "rating",
-    "rate_profile": "rating",
-    "remove_profile_rating": "rating",
-    "profile_comment_create": "comment",
-    "add_comment": "comment",
-    "index": "search",
-    "search_profiles": "search",
-}
-
-
-class RateLimiter:
-    def __init__(self):
-        self._hits = {}
-        self._lock = threading.Lock()
-
-    def allow(self, key, limit, window):
-        now = time.monotonic()
-        cutoff = now - window
-        with self._lock:
-            hits = self._hits.get(key)
-            if hits is None:
-                hits = deque()
-                self._hits[key] = hits
-            while hits and hits[0] <= cutoff:
-                hits.popleft()
-            if len(hits) >= limit:
-                return False
-            hits.append(now)
-            if len(self._hits) > 10000:
-                self._hits = {
-                    k: v for k, v in self._hits.items() if v and v[-1] > cutoff
-                }
-            return True
-
-
-def _pending_code(code):
-    if not isinstance(code, str) or not code.strip():
-        raise VerificationError("CODE_REQUIRED", "Confirmation code is required", 400)
-    normalized = code.strip().upper()
-    pending = session.get("pending")
-    pending_code = pending.get("code") if isinstance(pending, dict) else None
-    if not pending_code or not secrets.compare_digest(
-        str(pending_code).upper(), normalized
-    ):
-        raise VerificationError(
-            "CODE_NOT_FOUND",
-            "Confirmation code does not belong to this session",
-            404,
-        )
-    return normalized
 
 
 def _safe_next(target):
@@ -141,20 +81,65 @@ def _safe_next(target):
     return target
 
 
-_PROFILE_PATH_RE = re.compile(r"^/profiles/(7656119\d{10})/?$")
-
-
-def _steam_link_from_next(next_url):
-    if not next_url:
-        return ""
-    match = _PROFILE_PATH_RE.match(urlsplit(next_url).path)
-    if match is None:
-        return ""
-    return f"https://steamcommunity.com/profiles/{match.group(1)}"
-
-
 def _signed(value):
     return f"{int(value):+d}"
+
+
+MAX_REDIRECT_URI_LENGTH = 2000
+MAX_STATE_LENGTH = 512
+
+
+def _allowed_discord_redirects():
+    raw = os.environ.get("DOTA_DISCORD_ALLOWED_REDIRECTS", "")
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def _validate_redirect_uri(uri):
+    if not isinstance(uri, str) or not uri.strip():
+        raise VerificationError(
+            "REDIRECT_URI_REQUIRED", "redirect_uri is required", 400
+        )
+    if len(uri) > MAX_REDIRECT_URI_LENGTH:
+        raise VerificationError(
+            "INVALID_REDIRECT_URI", "redirect_uri is too long", 400
+        )
+    parts = urlsplit(uri)
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.netloc
+        or parts.username
+        or parts.password
+    ):
+        raise VerificationError(
+            "INVALID_REDIRECT_URI",
+            "redirect_uri must be a valid http(s) URL",
+            400,
+        )
+    allowed = _allowed_discord_redirects()
+    if allowed and uri not in allowed:
+        raise VerificationError(
+            "REDIRECT_URI_NOT_ALLOWED", "redirect_uri is not allowed", 400
+        )
+    return uri
+
+
+def _clean_state(state):
+    if state is None:
+        return ""
+    if not isinstance(state, str) or len(state) > MAX_STATE_LENGTH:
+        raise VerificationError("INVALID_STATE", "Invalid state parameter", 400)
+    return state
+
+
+def _with_query(url, params):
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    for key, value in params.items():
+        if value is not None:
+            query[key] = value
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
 
 
 def _load_secret_key(db_path):
@@ -191,7 +176,6 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     app.config["TEMPLATES_AUTO_RELOAD"] = True
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     app.jinja_env.filters["signed"] = _signed
-    limiter = RateLimiter()
 
     def csrf_token():
         token = session.get("_csrf")
@@ -226,22 +210,6 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
                 g.user = service.get_profile(steam_id)
             except VerificationError:
                 session.pop("steam_id", None)
-
-    @app.before_request
-    def enforce_rate_limits():
-        scope = RATE_SCOPE_BY_ENDPOINT.get(request.endpoint)
-        if scope is None:
-            return None
-        limit, window = RATE_LIMITS[scope]
-        key = f"{scope}:{request.remote_addr or 'unknown'}"
-        if limiter.allow(key, limit, window):
-            return None
-        if request.path.startswith("/api/"):
-            return (
-                jsonify(error=ERROR_TEXT_RU["RATE_LIMITED"], code="RATE_LIMITED"),
-                429,
-            )
-        abort(429)
 
     @app.context_processor
     def inject_globals():
@@ -280,6 +248,18 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
             query=query,
         )
 
+    @app.get("/rating")
+    def rating_page():
+        category = request.args.get("type", "kind")
+        if category not in ("kind", "toxic"):
+            category = "kind"
+        players = service.leaderboard(category)
+        return render_template(
+            "rating.html",
+            players=players,
+            category=category,
+        )
+
     @app.get("/profiles/<steam_id>")
     def profile_page(steam_id):
         try:
@@ -315,20 +295,8 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     @app.get("/login")
     def login_page():
         if g.user:
-            return redirect(url_for("cabinet"))
+            return redirect(url_for("profile_page", steam_id=g.user["steam_id"]))
         next_url = _safe_next(request.args.get("next")) or ""
-        steam_link = _steam_link_from_next(next_url)
-        if steam_link:
-            try:
-                started = service.start(steam_link)
-            except VerificationError as exc:
-                flash_error(exc)
-                return (
-                    render_template("login.html", next=next_url, link=steam_link),
-                    exc.http_status,
-                )
-            session["pending"] = started
-            return render_template("login_confirm.html", started=started, next=next_url)
         return render_template("login.html", next=next_url, link="")
 
     @app.post("/login")
@@ -350,7 +318,7 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
         code = request.form.get("code", "")
         next_url = _safe_next(request.form.get("next")) or ""
         try:
-            profile = service.confirm(_pending_code(code))
+            profile = service.confirm(code)
         except VerificationError as exc:
             if exc.code in ("CODE_NOT_IN_PROFILE", "PROFILE_PRIVATE"):
                 flash_error(exc)
@@ -370,8 +338,10 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
             return redirect(target)
         session["steam_id"] = profile["steam_id"]
         session.pop("pending", None)
-        flash("Вы вошли в личный кабинет.", "success")
-        return redirect(next_url or url_for("cabinet"))
+        flash("Вы вошли в свой профиль.", "success")
+        return redirect(
+            next_url or url_for("profile_page", steam_id=profile["steam_id"])
+        )
 
     @app.post("/logout")
     def logout():
@@ -385,8 +355,63 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     def cabinet():
         if not g.user:
             return redirect(url_for("login_page", next=url_for("cabinet")))
-        comments = service.list_comments(g.user["steam_id"])
-        return render_template("cabinet.html", profile=g.user, comments=comments)
+        return redirect(url_for("profile_page", steam_id=g.user["steam_id"]))
+
+    @app.get("/docs")
+    def api_docs():
+        return render_template("api_docs.html")
+
+    # --- Discord bot verification flow ---
+
+    @app.get("/discord/authorize")
+    def discord_authorize():
+        try:
+            redirect_uri = _validate_redirect_uri(request.args.get("redirect_uri"))
+            state = _clean_state(request.args.get("state"))
+        except VerificationError as exc:
+            abort(exc.http_status, description=ERROR_TEXT_RU.get(exc.code, exc.message))
+        if not g.user:
+            params = {"redirect_uri": redirect_uri}
+            if state:
+                params["state"] = state
+            next_url = url_for("discord_authorize", **params)
+            return redirect(url_for("login_page", next=next_url))
+        return render_template(
+            "discord_authorize.html",
+            redirect_uri=redirect_uri,
+            state=state,
+        )
+
+    @app.post("/discord/authorize")
+    def discord_authorize_submit():
+        check_csrf()
+        try:
+            redirect_uri = _validate_redirect_uri(request.form.get("redirect_uri"))
+            state = _clean_state(request.form.get("state"))
+        except VerificationError as exc:
+            abort(exc.http_status, description=ERROR_TEXT_RU.get(exc.code, exc.message))
+        if not g.user:
+            params = {"redirect_uri": redirect_uri}
+            if state:
+                params["state"] = state
+            next_url = url_for("discord_authorize", **params)
+            return redirect(url_for("login_page", next=next_url))
+        decision = request.form.get("decision")
+        if decision == "approve":
+            code = service.create_discord_code(
+                g.user["steam_id"], redirect_uri, state or None
+            )
+            return redirect(
+                _with_query(redirect_uri, {"code": code, "state": state or None})
+            )
+        if decision == "deny":
+            return redirect(
+                _with_query(
+                    redirect_uri,
+                    {"error": "access_denied", "state": state or None},
+                )
+            )
+        abort(400)
 
     # --- Rating and comments (HTML forms, login required) ---
 
@@ -434,7 +459,6 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
         if not isinstance(payload, dict):
             payload = {}
         result = service.start(payload.get("link"))
-        session["pending"] = result
         return jsonify(result), 201
 
     @app.post("/api/verify/confirm")
@@ -442,8 +466,7 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             payload = {}
-        result = service.confirm(_pending_code(payload.get("code")))
-        session.pop("pending", None)
+        result = service.confirm(payload.get("code"))
         return jsonify(result)
 
     @app.get("/api/me")
@@ -471,6 +494,28 @@ def create_app(db_path=db.DEFAULT_DB_PATH, steam_client=None):
     @app.delete("/api/profiles/<steam_id>/rating")
     def remove_profile_rating(steam_id):
         return jsonify(service.remove_rating(steam_id, api_author()))
+
+    @app.put("/api/profiles/<steam_id>/ratings")
+    def update_profile_ratings(steam_id):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
+        ratings = {}
+        if "politeness_rating" in payload:
+            ratings["politeness_rating"] = payload["politeness_rating"]
+        if "dota_rating" in payload:
+            ratings["dota_rating"] = payload["dota_rating"]
+        return jsonify(service.set_profile_ratings(steam_id, **ratings))
+
+    @app.post("/api/discord/token")
+    def discord_token():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
+        profile = service.exchange_discord_code(
+            payload.get("code"), payload.get("redirect_uri")
+        )
+        return jsonify(profile)
 
     @app.get("/api/profiles/<steam_id>/comments")
     def list_comments(steam_id):

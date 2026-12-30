@@ -8,10 +8,10 @@
 
 ```bash
 pip install -r requirements.txt
-uvicorn app:app --host 127.0.0.1 --port 8001
+uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-Демо-страница: http://127.0.0.1:8001/
+Демо-страница: http://127.0.0.1:8000/
 
 CLI (печатает JSON в stdout, ошибки в stderr):
 
@@ -27,7 +27,7 @@ python cli.py 1061867570
 | `DB_PATH` | `data/dota_rating.db` | Путь к SQLite-кэшу |
 | `CACHE_TTL_SECONDS` | `21600` | Время жизни готового ответа профиля |
 | `MATCH_WINDOW` | `100` | Сколько последних матчей смотреть (не больше 100) |
-| `PORT` | `8001` | Порт при запуске через `python app.py` |
+| `PORT` | `8000` | Порт при запуске через `python app.py` |
 | `CALC_TIMEOUT_SECONDS` | `300` | Максимальное время расчёта, после него ответ 504 |
 
 ## API
@@ -40,8 +40,8 @@ python cli.py 1061867570
 Примеры:
 
 ```bash
-curl "http://127.0.0.1:8001/api/profile?target=https%3A%2F%2Fwww.dotabuff.com%2Fplayers%2F1061867570"
-curl "http://127.0.0.1:8001/api/profile/1061867570"
+curl "http://127.0.0.1:8000/api/profile?target=https%3A%2F%2Fwww.dotabuff.com%2Fplayers%2F1061867570"
+curl "http://127.0.0.1:8000/api/profile/1061867570"
 ```
 
 ### Поля ответа
