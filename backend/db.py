@@ -1,4 +1,3 @@
-import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,9 +11,7 @@ from backend.rank import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = PROJECT_ROOT / "db" / "schema.sql"
-DEFAULT_DB_PATH = Path(
-    os.environ.get("DOTA_DB_PATH") or (PROJECT_ROOT / "db" / "dota_site.db")
-)
+DEFAULT_DB_PATH = PROJECT_ROOT / "db" / "dota_site.db"
 
 
 def connect(db_path=DEFAULT_DB_PATH):
@@ -26,10 +23,6 @@ def connect(db_path=DEFAULT_DB_PATH):
 
 class RatingAlreadyExistsError(Exception):
     """The author already has an active rating on this profile."""
-
-
-class RatingLimitError(Exception):
-    """The profile rating cannot move past the allowed bounds."""
 
 
 _OLD_PROFILES_RATING_CHECK = "politeness_rating BETWEEN 0 AND 5"
@@ -81,16 +74,6 @@ def _migrate_profiles_verified(conn):
     )
 
 
-def _migrate_profiles_dota_rating(conn):
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(profiles)")}
-    if not columns or "dota_rating" in columns:
-        return
-    conn.execute(
-        "ALTER TABLE profiles ADD COLUMN dota_rating INTEGER NOT NULL DEFAULT 0 "
-        "CHECK (dota_rating >= 0)"
-    )
-
-
 def _migrate_profiles_rank(conn):
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(profiles)")}
     if not columns:
@@ -107,7 +90,6 @@ def init_db(db_path=DEFAULT_DB_PATH):
     try:
         _migrate_profiles_rating_scale(conn)
         _migrate_profiles_verified(conn)
-        _migrate_profiles_dota_rating(conn)
         _migrate_profiles_rank(conn)
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         conn.commit()
@@ -126,34 +108,6 @@ def session(db_path=DEFAULT_DB_PATH):
         raise
     finally:
         conn.close()
-
-
-def create_discord_auth_code(conn, code, steam_id, redirect_uri, state, expires_at):
-    conn.execute(
-        """
-        INSERT INTO discord_auth_codes (code, steam_id, redirect_uri, state, expires_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (code, steam_id, redirect_uri, state, expires_at),
-    )
-
-
-def get_discord_auth_code(conn, code):
-    return conn.execute(
-        "SELECT * FROM discord_auth_codes WHERE code = ?", (code,)
-    ).fetchone()
-
-
-def mark_discord_code_used(conn, code_id):
-    cur = conn.execute(
-        """
-        UPDATE discord_auth_codes
-        SET status = 'used', used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-        WHERE id = ? AND status = 'pending'
-        """,
-        (code_id,),
-    )
-    return cur.rowcount > 0
 
 
 def replace_pending_verification(conn, steam_id, code, expires_at):
@@ -247,6 +201,18 @@ def get_author_rating(conn, profile_id, author_steam_id):
     return row["value"] if row is not None else None
 
 
+def _recompute_politeness_rating(conn, profile_id, min_rating, max_rating):
+    total = conn.execute(
+        "SELECT COALESCE(SUM(value), 0) FROM profile_ratings WHERE profile_id = ?",
+        (profile_id,),
+    ).fetchone()[0]
+    rating = max(min_rating, min(max_rating, total))
+    conn.execute(
+        "UPDATE profiles SET politeness_rating = ? WHERE id = ?",
+        (rating, profile_id),
+    )
+
+
 def add_profile_rating(conn, profile_id, author_steam_id, value, min_rating, max_rating):
     try:
         conn.execute(
@@ -258,38 +224,10 @@ def add_profile_rating(conn, profile_id, author_steam_id, value, min_rating, max
         )
     except sqlite3.IntegrityError as exc:
         raise RatingAlreadyExistsError() from exc
-    cur = conn.execute(
-        """
-        UPDATE profiles
-        SET politeness_rating = politeness_rating + ?
-        WHERE id = ? AND politeness_rating + ? BETWEEN ? AND ?
-        """,
-        (value, profile_id, value, min_rating, max_rating),
-    )
-    if cur.rowcount == 0:
-        raise RatingLimitError()
+    _recompute_politeness_rating(conn, profile_id, min_rating, max_rating)
 
 
-def set_profile_ratings(conn, profile_id, politeness_rating=None, dota_rating=None):
-    updates = []
-    params = []
-    if politeness_rating is not None:
-        updates.append("politeness_rating = ?")
-        params.append(politeness_rating)
-    if dota_rating is not None:
-        updates.append("dota_rating = ?")
-        params.append(dota_rating)
-    if updates:
-        conn.execute(
-            f"UPDATE profiles SET {', '.join(updates)} WHERE id = ?",
-            (*params, profile_id),
-        )
-    return conn.execute(
-        "SELECT * FROM profiles WHERE id = ?", (profile_id,)
-    ).fetchone()
-
-
-def remove_profile_rating(conn, profile_id, author_steam_id):
+def remove_profile_rating(conn, profile_id, author_steam_id, min_rating, max_rating):
     row = conn.execute(
         """
         SELECT id, value FROM profile_ratings
@@ -300,10 +238,7 @@ def remove_profile_rating(conn, profile_id, author_steam_id):
     if row is None:
         return None
     conn.execute("DELETE FROM profile_ratings WHERE id = ?", (row["id"],))
-    conn.execute(
-        "UPDATE profiles SET politeness_rating = politeness_rating - ? WHERE id = ?",
-        (row["value"], profile_id),
-    )
+    _recompute_politeness_rating(conn, profile_id, min_rating, max_rating)
     return row["value"]
 
 
@@ -356,7 +291,6 @@ def profile_to_dict(row):
         "leaderboard_rank": leaderboard_rank,
         "rank_label": rank_label(rank_tier, leaderboard_rank),
         "rank_icon_url": rank_icon_url(rank_tier),
-        "dota_rating": row["dota_rating"],
         "politeness_rating": row["politeness_rating"],
         "avatar_url": row["avatar_url"],
         "verified": bool(row["verified"]),

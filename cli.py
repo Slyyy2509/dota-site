@@ -13,10 +13,11 @@ class CliError(Exception):
         self.code = code
 
 
-def api_request(base_url, method, path, payload=None):
+def api_request(base_url, method, path, payload=None, http=None):
     url = base_url.rstrip("/") + path
+    requester = http or requests
     try:
-        resp = requests.request(method, url, json=payload, timeout=10)
+        resp = requester.request(method, url, json=payload, timeout=10)
     except requests.RequestException as exc:
         raise CliError(
             f"Cannot reach backend at {base_url}. Start it with: python -m backend.app"
@@ -33,6 +34,7 @@ def api_request(base_url, method, path, payload=None):
 
 def main():
     base_url = os.environ.get("DOTA_API_URL", DEFAULT_API_URL)
+    http = requests.Session()
     print("Dota 2 Steam profile verification")
     print()
     link = input("Steam profile link: ").strip()
@@ -41,7 +43,9 @@ def main():
         return 1
 
     try:
-        started = api_request(base_url, "POST", "/api/verify/start", {"link": link})
+        started = api_request(
+            base_url, "POST", "/api/verify/start", {"link": link}, http=http
+        )
     except CliError as exc:
         print(f"Error: {exc.message}")
         return 1
@@ -65,7 +69,11 @@ def main():
     while True:
         try:
             profile = api_request(
-                base_url, "POST", "/api/verify/confirm", {"code": started["code"]}
+                base_url,
+                "POST",
+                "/api/verify/confirm",
+                {"code": started["code"]},
+                http=http,
             )
             break
         except CliError as exc:
